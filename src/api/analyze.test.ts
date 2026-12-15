@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_CHUNK_CHARS } from '../lib/chunk';
+import { joinPages } from '../lib/pdfText';
 import type { AnalysisResult } from '../lib/schema';
 import {
   AnalysisError,
@@ -206,7 +207,7 @@ describe('analyzeDocument', () => {
 
   it('analyzes long text chunk by chunk, then merges the partials', async () => {
     const page = 'a'.repeat(MAX_CHUNK_CHARS - 100);
-    const text = [page, page, page].join('\f');
+    const text = joinPages([page, page, page]);
     fetchMock
       .mockResolvedValueOnce(ok(valid('Część 1.')))
       .mockResolvedValueOnce(err(502, 'upstream_error')) // chunk 2 needs its one retry
@@ -261,7 +262,7 @@ describe('analyzeDocument', () => {
       .mockResolvedValueOnce(ok(bloated))
       .mockResolvedValueOnce(ok(valid('Całość.')));
 
-    await analyzeDocument({ ...base, text: [page, page, page].join('\f') });
+    await analyzeDocument({ ...base, text: joinPages([page, page, page]) });
 
     const partials = sentBody(3)['partials'] as AnalysisResult[];
     expect(JSON.stringify(partials).length).toBeLessThanOrEqual(MAX_PARTIALS_CHARS);
@@ -277,7 +278,7 @@ describe('analyzeDocument', () => {
       .mockResolvedValueOnce(ok(valid()))
       .mockResolvedValueOnce(ok({ summary: 'brak reszty' }))
       .mockResolvedValueOnce(ok({ summary: 'brak reszty' }));
-    const e = await rejection(analyzeDocument({ ...base, text: `${page}\f${page}` }));
+    const e = await rejection(analyzeDocument({ ...base, text: joinPages([page, page]) }));
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(e.code).toBe('bad_response');
   });
