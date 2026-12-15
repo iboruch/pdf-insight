@@ -9,6 +9,8 @@ export type ExtractedText = {
   text: string;
   pages: number;
   perPageText: string[];
+  /** 1-based numbers of pages with no text layer (e.g. a scanned annex). */
+  emptyPages: number[];
 };
 
 export type ExtractErrorCode = 'no-text-layer' | 'password' | 'corrupt' | 'unknown';
@@ -35,6 +37,24 @@ export class PdfExtractError extends Error {
 export const MIN_TEXT_CHARS = 20;
 
 type GetDocument = typeof getDocument;
+
+/**
+ * Joins pages with "[Strona N]" markers. A page without text gets an explicit
+ * placeholder instead of an empty section, so the model sees that content is
+ * missing there and does not fill the gap by guessing.
+ */
+export function joinPages(perPageText: string[]): string {
+  return perPageText
+    .map((pageText, i) =>
+      pageText === ''
+        ? `[Strona ${i + 1}: brak warstwy tekstowej — treść niedostępna]`
+        : `[Strona ${i + 1}]\n${pageText}`,
+    )
+    .join('\n\n');
+}
+
+export const findEmptyPages = (perPageText: string[]): number[] =>
+  perPageText.flatMap((pageText, i) => (pageText === '' ? [i + 1] : []));
 
 const isTextItem = (item: TextItem | TextMarkedContent): item is TextItem => 'str' in item;
 
@@ -92,8 +112,12 @@ export async function extractTextWith(
       throw new PdfExtractError('no-text-layer');
     }
 
-    const text = perPageText.map((pageText, i) => `[Strona ${i + 1}]\n${pageText}`).join('\n\n');
-    return { text, pages: pdf.numPages, perPageText };
+    return {
+      text: joinPages(perPageText),
+      pages: pdf.numPages,
+      perPageText,
+      emptyPages: findEmptyPages(perPageText),
+    };
   } catch (error) {
     throw error instanceof PdfExtractError ? error : toExtractError(error);
   } finally {

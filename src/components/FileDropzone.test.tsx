@@ -5,14 +5,15 @@ import { FileDropzone } from './FileDropzone';
 afterEach(cleanup);
 
 const pdf = () => new File(['%PDF-1.7'], 'umowa.pdf', { type: 'application/pdf' });
+const button = () => screen.getByRole('button', { name: 'Wybierz plik' });
+const input = () => screen.getByTestId('file-input') as HTMLInputElement;
 
 describe('FileDropzone', () => {
-  it('exposes a labelled file input described by the size hint', () => {
+  it('offers a PDF-only picker button described by the size hint', () => {
     render(<FileDropzone onFileSelected={() => undefined} />);
-    const input = screen.getByLabelText('Wybierz plik');
-    expect(input.getAttribute('type')).toBe('file');
-    expect(input.getAttribute('accept')).toBe('application/pdf,.pdf');
-    const hintId = input.getAttribute('aria-describedby') ?? '';
+    expect(input().getAttribute('type')).toBe('file');
+    expect(input().getAttribute('accept')).toBe('application/pdf,.pdf');
+    const hintId = button().getAttribute('aria-describedby') ?? '';
     expect(document.getElementById(hintId)?.textContent).toBe('PDF do 10 MB');
   });
 
@@ -20,7 +21,7 @@ describe('FileDropzone', () => {
     const onFileSelected = vi.fn();
     render(<FileDropzone onFileSelected={onFileSelected} />);
     const file = pdf();
-    fireEvent.change(screen.getByLabelText('Wybierz plik'), { target: { files: [file] } });
+    fireEvent.change(input(), { target: { files: [file] } });
     expect(onFileSelected).toHaveBeenCalledWith(file);
   });
 
@@ -36,31 +37,35 @@ describe('FileDropzone', () => {
     expect(zone.className).not.toContain('dropzone--active');
   });
 
-  it('opens the picker on Enter and Space', () => {
+  it('opens the file dialog exactly once per activation', () => {
     render(<FileDropzone onFileSelected={() => undefined} />);
-    const input = screen.getByLabelText('Wybierz plik');
-    const click = vi.spyOn(input, 'click').mockImplementation(() => undefined);
-    fireEvent.keyDown(input, { key: 'Enter' });
-    fireEvent.keyDown(input, { key: ' ' });
-    expect(click).toHaveBeenCalledTimes(2);
+    const click = vi.spyOn(input(), 'click').mockImplementation(() => undefined);
+    // Keyboard Enter/Space on a native button is delivered as this single click.
+    fireEvent.click(button());
+    expect(click).toHaveBeenCalledTimes(1);
   });
 
-  it('ignores files while disabled', () => {
+  it('stays focusable but ignores files while disabled', () => {
     const onFileSelected = vi.fn();
     render(<FileDropzone onFileSelected={onFileSelected} disabled />);
-    expect((screen.getByLabelText('Wybierz plik') as HTMLInputElement).disabled).toBe(true);
+    button().focus();
+    expect(document.activeElement).toBe(button());
+    expect(button().getAttribute('aria-disabled')).toBe('true');
+
+    const click = vi.spyOn(input(), 'click').mockImplementation(() => undefined);
+    fireEvent.click(button());
+    expect(click).not.toHaveBeenCalled();
     fireEvent.drop(screen.getByTestId('dropzone'), { dataTransfer: { files: [pdf()] } });
+    fireEvent.change(input(), { target: { files: [pdf()] } });
     expect(onFileSelected).not.toHaveBeenCalled();
   });
 
-  it('announces the error in an alert linked to the input', () => {
+  it('announces the error in an alert linked to the button', () => {
     render(
       <FileDropzone onFileSelected={() => undefined} error="Obsługiwane są tylko pliki PDF." />,
     );
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toBe('Obsługiwane są tylko pliki PDF.');
-    expect(screen.getByLabelText('Wybierz plik').getAttribute('aria-describedby')).toContain(
-      alert.id,
-    );
+    expect(button().getAttribute('aria-describedby')).toContain(alert.id);
   });
 });

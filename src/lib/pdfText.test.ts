@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { PdfExtractError, extractTextWith } from './pdfText';
+import { PdfExtractError, extractTextWith, joinPages } from './pdfText';
 
 // The real 12-page test contract is not committed (it is the recruiter's
 // file), so this suite only runs where it has been dropped into fixtures/.
@@ -37,6 +37,14 @@ const expectExtractError = async (promise: Promise<unknown>, code: string) => {
   expect((error as PdfExtractError).code).toBe(code);
 };
 
+describe('joinPages', () => {
+  it('marks pages without text with a placeholder instead of leaving them blank', () => {
+    expect(joinPages(['Umowa', '', 'Aneks'])).toBe(
+      '[Strona 1]\nUmowa\n\n[Strona 2: brak warstwy tekstowej — treść niedostępna]\n\n[Strona 3]\nAneks',
+    );
+  });
+});
+
 describe('extractTextWith', () => {
   it('keeps line breaks and marks the page', async () => {
     const stream =
@@ -45,6 +53,7 @@ describe('extractTextWith', () => {
     expect(result.pages).toBe(1);
     expect(result.perPageText[0]).toBe('Umowa ramowa nr 14/2026\nStrony umowy ustalaja warunki');
     expect(result.text.startsWith('[Strona 1]\nUmowa ramowa')).toBe(true);
+    expect(result.emptyPages).toEqual([]);
   });
 
   it('reports a page without text as having no text layer', async () => {
@@ -73,8 +82,8 @@ describe('extractTextWith', () => {
     expect(result.perPageText).toHaveLength(12);
     // Page 11 is an image-only (scanned) annex: the document still has a text
     // layer overall, but that page must come back empty rather than fail.
-    const emptyPages = result.perPageText.flatMap((page, i) => (page === '' ? [i + 1] : []));
-    expect(emptyPages).toEqual([11]);
+    expect(result.emptyPages).toEqual([11]);
+    expect(result.text).toContain('[Strona 11: brak warstwy tekstowej — treść niedostępna]');
     expect(result.text).toContain('Nordwave');
     expect(result.text).toContain('Kwadrat');
   });
