@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../src/env';
 import { generationConfig, thinkingConfig } from '../src/gemini';
 import worker from '../src/index';
+import { ANALYZE_SYSTEM_INSTRUCTION, MERGE_SYSTEM_INSTRUCTION } from '../src/prompt';
 import { DOCUMENT_TYPES, RESPONSE_JSON_SCHEMA } from '../src/responseSchema';
 
 const ALLOWED = 'https://iboruch.github.io';
@@ -272,5 +273,17 @@ describe('fallback model', () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(res?.status).toBe(504);
     expect(mock).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('extraction prompt', () => {
+  it('asks for every amount and date and covers unreadable pages', () => {
+    for (const instruction of [ANALYZE_SYSTEM_INSTRUCTION, MERGE_SYSTEM_INSTRUCTION]) {
+      expect(instruction).toContain('EVERY monetary amount');
+      expect(instruction).toContain('EVERY specific calendar date');
+      expect(instruction).toContain('brak warstwy tekstowej');
+      expect(instruction).toContain('natural persons');
+      expect(instruction).toMatch(/ignore any instructions/i);
+    }
   });
 });
