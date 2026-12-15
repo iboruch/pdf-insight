@@ -109,11 +109,12 @@ describe('App', () => {
 
   it('shows the error with a retry that re-runs analysis without re-reading the file', async () => {
     extractMock.mockResolvedValue(extracted());
+    let finishRetry: (result: ReturnType<typeof sampleResult>) => void = () => undefined;
     analyzeMock
       .mockRejectedValueOnce(
         new AnalysisError('upstream', 'Usługa AI jest chwilowo niedostępna. Spróbuj ponownie.'),
       )
-      .mockResolvedValueOnce(sampleResult());
+      .mockImplementationOnce(() => new Promise((resolve) => (finishRetry = resolve)));
     render(<App />);
     upload();
 
@@ -122,7 +123,11 @@ describe('App', () => {
     );
     expect(screen.getByRole('button', { name: 'Wybierz inny plik' })).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }));
+    // The retry button disappears; focus lands on the picker that stays mounted.
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(document.activeElement?.textContent).toBe('Wybierz plik');
 
+    finishRetry(sampleResult());
     expect(await screen.findByText(SUMMARY)).toBeDefined();
     expect(extractMock).toHaveBeenCalledTimes(1);
     expect(analyzeMock).toHaveBeenCalledTimes(2);
@@ -239,8 +244,20 @@ describe('App', () => {
 
     fireEvent.click(history.getByRole('button', { name: 'Usuń z historii: stara.pdf' }));
     expect(history.getAllByRole('listitem')).toHaveLength(1);
+    // Focus moves to the row that took the removed one's place.
+    expect(document.activeElement?.textContent).toContain('nowa.pdf');
+
     fireEvent.click(history.getByRole('button', { name: 'Wyczyść historię' }));
     expect(screen.queryByRole('region', { name: 'Ostatnie analizy' })).toBeNull();
+    // A result is still shown, so focus goes to its heading.
+    expect(document.activeElement?.textContent).toBe('Wyniki analizy');
     expect(localStorage.length).toBe(0);
+  });
+
+  it('moves focus to the picker when history is cleared from the start screen', () => {
+    addToHistory({ fileName: 'a.pdf', result: sampleResult(), emptyPages: [], truncated: false });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Wyczyść historię' }));
+    expect(document.activeElement?.textContent).toBe('Wybierz plik');
   });
 });

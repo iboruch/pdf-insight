@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnalysisError, analyzeDocument, type AnalysisErrorCode } from './api/analyze';
 import { FileDropzone, type FileDropzoneHandle } from './components/FileDropzone';
 import { HistoryList } from './components/HistoryList';
@@ -60,6 +60,11 @@ export function App() {
   const abortRef = useRef<AbortController | null>(null);
   const dropzoneRef = useRef<FileDropzoneHandle>(null);
   const resultsHeadingRef = useRef<HTMLHeadingElement>(null);
+  // Latest list for async code: the analysis finishes long after its closure was created.
+  const historyRef = useRef(history);
+  useEffect(() => {
+    historyRef.current = history;
+  }, [history]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -96,12 +101,15 @@ export function App() {
         },
       });
       if (!isCurrent(run)) return;
-      const entries = addToHistory({
-        fileName: doc.fileName,
-        result,
-        emptyPages: doc.emptyPages,
-        truncated: doc.truncated,
-      });
+      const entries = addToHistory(
+        {
+          fileName: doc.fileName,
+          result,
+          emptyPages: doc.emptyPages,
+          truncated: doc.truncated,
+        },
+        historyRef.current,
+      );
       setHistory(entries);
       setState({
         status: 'done',
@@ -166,7 +174,17 @@ export function App() {
     } else {
       void analyze(retry.doc, startRun(), Date.now());
     }
+    // The retry button unmounts with the error panel; the picker stays mounted
+    // (disabled but focusable) right above the progress panel.
+    requestAnimationFrame(() => dropzoneRef.current?.focus());
   };
+
+  // After the history list disappears: the results heading if a result is
+  // shown, otherwise the picker.
+  const focusMain = useCallback(() => {
+    if (resultsHeadingRef.current) resultsHeadingRef.current.focus();
+    else dropzoneRef.current?.focus();
+  }, []);
 
   const backToStart = () => {
     startRun();
@@ -286,8 +304,9 @@ export function App() {
             entries={history}
             activeId={state.status === 'done' ? state.historyId : null}
             onOpen={openFromHistory}
-            onRemove={(id) => setHistory(removeFromHistory(id))}
+            onRemove={(id) => setHistory(removeFromHistory(id, history))}
             onClear={() => setHistory(clearHistory())}
+            onEmptied={focusMain}
           />
         ) : null}
       </main>
