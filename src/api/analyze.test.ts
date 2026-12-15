@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_CHUNK_CHARS } from '../lib/chunk';
 import type { AnalysisResult } from '../lib/schema';
-import { AnalysisError, analyzeDocument } from './analyze';
+import {
+  AnalysisError,
+  MAX_PARTIALS_CHARS,
+  REQUEST_TIMEOUT_MS,
+  analyzeDocument,
+  fitPartials,
+} from './analyze';
 
 vi.mock('./config', () => ({ API_URL: 'https://api.test', isApiConfigured: () => true }));
 
@@ -153,6 +159,25 @@ describe('analyzeDocument', () => {
     expect(e.code).toBe('timeout');
   });
 
+  it('times out a response whose body never finishes', async () => {
+    fetchMock.mockImplementation(async (_url, init) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () =>
+            controller.error(new DOMException('', 'AbortError')),
+          );
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+    const e = await rejection(analyzeDocument({ ...base, timeoutMs: 5 }));
+    expect(e.code).toBe('timeout');
+  });
+
+  it('allows slow model answers (90 s per request)', () => {
+    expect(REQUEST_TIMEOUT_MS).toBe(90_000);
+  });
+
   it('honours an AbortSignal, before and during a request', async () => {
     const before = new AbortController();
     before.abort();
@@ -218,6 +243,33 @@ describe('analyzeDocument', () => {
     expect(result.document).toMatchObject({ fileName: 'umowa.pdf', pages: 12 });
   });
 
+  it('trims oversized partials so the merge body stays under the Worker limit', async () => {
+    const page = 'a'.repeat(MAX_CHUNK_CHARS - 100);
+    const bloated: AnalysisResult = {
+      ...valid(),
+      summary: 's'.repeat(30_000),
+      keywords: Array.from({ length: 500 }, (_, i) => `słowo kluczowe ${i}`),
+      amounts: Array.from({ length: 500 }, (_, i) => ({
+        value: i,
+        currency: 'PLN',
+        context: 'c'.repeat(200),
+      })),
+    };
+    fetchMock
+      .mockResolvedValueOnce(ok(bloated))
+      .mockResolvedValueOnce(ok(bloated))
+      .mockResolvedValueOnce(ok(bloated))
+      .mockResolvedValueOnce(ok(valid('Całość.')));
+
+    await analyzeDocument({ ...base, text: [page, page, page].join('\f') });
+
+    const partials = sentBody(3)['partials'] as AnalysisResult[];
+    expect(JSON.stringify(partials).length).toBeLessThanOrEqual(MAX_PARTIALS_CHARS);
+    expect(partials).toHaveLength(3);
+    expect(partials[0]?.amounts.length).toBeLessThanOrEqual(50);
+    expect(partials[0]?.keywords.length).toBeLessThanOrEqual(20);
+  });
+
   it('fails the chunked flow when the merge result stays invalid', async () => {
     const page = 'a'.repeat(MAX_CHUNK_CHARS - 100);
     fetchMock
@@ -228,5 +280,40 @@ describe('analyzeDocument', () => {
     const e = await rejection(analyzeDocument({ ...base, text: `${page}\f${page}` }));
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(e.code).toBe('bad_response');
+  });
+});
+
+describe('fitPartials', () => {
+  it('leaves normal partials untouched', () => {
+    const partials = [valid('A.'), valid('B.')];
+    expect(fitPartials(partials)).toEqual(partials);
+  });
+
+  it('caps list lengths per partial', () => {
+    const big: AnalysisResult = {
+      ...valid(),
+      keyPoints: Array.from({ length: 10 }, (_, i) => `p${i}`),
+      entities: {
+        organizations: Array.from({ length: 40 }, (_, i) => `o${i}`),
+        people: Array.from({ length: 40 }, (_, i) => `p${i}`),
+      },
+      dates: Array.from({ length: 60 }, () => ({ date: '2026-01-01', context: 'x' })),
+    };
+    const [fitted] = fitPartials([big, big]);
+    expect(fitted?.entities.organizations).toHaveLength(30);
+    expect(fitted?.entities.people).toHaveLength(30);
+    expect(fitted?.dates).toHaveLength(50);
+    expect(fitted?.keyPoints).toHaveLength(10);
+  });
+
+  it('keeps shrinking until the total fits', () => {
+    const huge: AnalysisResult = {
+      ...valid(),
+      summary: 'x'.repeat(150_000),
+      keyPoints: Array.from({ length: 10 }, () => 'k'.repeat(10_000)),
+    };
+    const fitted = fitPartials(Array.from({ length: 8 }, () => huge));
+    expect(JSON.stringify(fitted).length).toBeLessThanOrEqual(MAX_PARTIALS_CHARS);
+    expect(fitted).toHaveLength(8);
   });
 });

@@ -54,8 +54,22 @@ const NO_RETRY: Partial<Record<number, AnalysisErrorCode>> = {
   504: 'timeout',
 };
 
-// The Worker gives Gemini 45 s; this covers that plus network overhead.
-export const REQUEST_TIMEOUT_MS = 60_000;
+// Generous on purpose: the live model sometimes needs more than 30 s, and a request
+// cut off just before the answer arrives costs a full retry.
+export const REQUEST_TIMEOUT_MS = 90_000;
+
+// Mirrors the Worker's limit on JSON.stringify(partials).length for merge calls.
+export const MAX_PARTIALS_CHARS = 200_000;
+
+// Per-partial list caps for the merge call; generous for one chunk of a real document.
+const PARTIAL_CAPS = { keyPoints: 10, entities: 30, amounts: 50, dates: 50, keywords: 20 };
+// Progressively harsher trimming, used only while the partials exceed MAX_PARTIALS_CHARS.
+const SHRINK_STEPS = [
+  { lists: 1, text: Infinity },
+  { lists: 0.5, text: 2000 },
+  { lists: 0.25, text: 500 },
+  { lists: 0.1, text: 200 },
+];
 
 export interface AnalyzeOptions {
   /** Extracted document text; long text is chunked and merged automatically. */
@@ -81,11 +95,19 @@ class RetryableFailure {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+interface RawResponse {
+  ok: boolean;
+  status: number;
+  /** Parsed JSON body, or null when the body is not JSON. */
+  payload: unknown;
+}
+
+/** POST plus body read, both under the timeout and the caller's AbortSignal. */
 async function post(
   body: RequestBody,
   signal: AbortSignal | undefined,
   timeoutMs: number,
-): Promise<Response> {
+): Promise<RawResponse> {
   if (signal?.aborted) throw fail('aborted');
   const controller = new AbortController();
   let timedOut = false;
@@ -96,12 +118,20 @@ async function post(
   const onAbort = () => controller.abort();
   signal?.addEventListener('abort', onAbort);
   try {
-    return await fetch(`${API_URL}/analyze`, {
+    const res = await fetch(`${API_URL}/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal: controller.signal,
     });
+    const text = await res.text();
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      // Not JSON (e.g. an HTML error page): handled by status / schema checks.
+    }
+    return { ok: res.ok, status: res.status, payload };
   } catch {
     if (signal?.aborted) throw fail('aborted');
     throw fail(timedOut ? 'timeout' : 'network');
@@ -111,12 +141,34 @@ async function post(
   }
 }
 
-async function readJson(res: Response): Promise<unknown> {
-  try {
-    return await res.json();
-  } catch {
-    return null;
+function shrinkPartial(p: AnalysisResult, listScale: number, maxText: number): AnalysisResult {
+  const cap = <T>(list: T[], n: number) => list.slice(0, Math.max(1, Math.floor(n * listScale)));
+  const cut = (t: string) => (t.length > maxText ? t.slice(0, maxText) : t);
+  return {
+    ...p,
+    document: { ...p.document, title: p.document.title === null ? null : cut(p.document.title) },
+    summary: cut(p.summary),
+    keyPoints: cap(p.keyPoints, PARTIAL_CAPS.keyPoints).map(cut),
+    entities: {
+      organizations: cap(p.entities.organizations, PARTIAL_CAPS.entities).map(cut),
+      people: cap(p.entities.people, PARTIAL_CAPS.entities).map(cut),
+    },
+    amounts: cap(p.amounts, PARTIAL_CAPS.amounts).map((a) => ({ ...a, context: cut(a.context) })),
+    dates: cap(p.dates, PARTIAL_CAPS.dates).map((d) => ({ ...d, context: cut(d.context) })),
+    keywords: cap(p.keywords, PARTIAL_CAPS.keywords).map(cut),
+  };
+}
+
+/**
+ * Trims partial results until they fit the Worker's merge limit, keeping the
+ * earliest items of each list. Never returns more than MAX_PARTIALS_CHARS.
+ */
+export function fitPartials(partials: AnalysisResult[]): AnalysisResult[] {
+  for (const step of SHRINK_STEPS) {
+    const fitted = partials.map((p) => shrinkPartial(p, step.lists, step.text));
+    if (JSON.stringify(fitted).length <= MAX_PARTIALS_CHARS) return fitted;
   }
+  throw fail('too_large');
 }
 
 /** One HTTP round trip. Returns a validated result, a RetryableFailure, or throws. */
@@ -126,7 +178,7 @@ async function attempt(
   timeoutMs: number,
 ): Promise<AnalysisResult | RetryableFailure> {
   const res = await post(body, signal, timeoutMs);
-  const payload = await readJson(res);
+  const payload = res.payload;
 
   if (res.ok) {
     const raw = isRecord(payload) ? payload['result'] : undefined;
@@ -189,7 +241,11 @@ export async function analyzeDocument(options: AnalyzeOptions): Promise<Analysis
   let result = partials[0];
   if (partials.length > 1) {
     onProgress?.(total, total);
-    result = await callWithRetry({ mode: 'merge', fileName, pages, partials }, signal, timeoutMs);
+    result = await callWithRetry(
+      { mode: 'merge', fileName, pages, partials: fitPartials(partials) },
+      signal,
+      timeoutMs,
+    );
   }
   if (!result) throw fail('empty_text'); // unreachable: chunks is non-empty
   return { ...result, document: { ...result.document, fileName, pages } };
