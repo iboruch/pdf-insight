@@ -88,4 +88,4 @@ Chunking (F-08) and history (F-09), originally planned here, were delivered in P
 - 429 is still returned at once; a 400 with the schema on is still retried once without it on the same model (so after 503 + 400 the third call stays on the primary).
 - Worker tests for the plan, the 3-call cap, the budget cap, the size-based timeout, 429 without retry and bad JSON without retry.
 
-PR [#10](https://github.com/iboruch/pdf-insight/pull/10). Review: FIX (one-retry rule, size-aware timeout, call-count docs) → fixed.
+PR [#10](https://github.com/iboruch/pdf-insight/pull/10). Review: FIX (one-retry rule, size-aware timeout, call-count docs) → fixed → MERGE after a delta re-review. Live after deploy: 11/12 contract runs answered on the first Worker response; a 118k-char chunk took 6-20 s, a merge call 6-9 s.
