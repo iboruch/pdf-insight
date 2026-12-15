@@ -7,12 +7,16 @@ import { ANALYZE_SYSTEM_INSTRUCTION, MERGE_SYSTEM_INSTRUCTION, buildAnalyzePromp
 import { parseApiRequest } from "./validate";
 
 async function analyze(request: Request, env: Env): Promise<Record<string, unknown>> {
-  if (env.RATE_LIMITER) {
-    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-    const { success } = await env.RATE_LIMITER.limit({ key: ip });
-    if (!success) {
-      throw new HttpError(429, "rate_limited", "Zbyt wiele zapytań. Odczekaj minutę i spróbuj ponownie.");
-    }
+  // Missing bindings fail open on purpose: the limiter is quota protection, not access control
+  // (CORS + the key staying server-side are), and wrangler always provisions both bindings from
+  // wrangler.toml, so they are only absent in unit tests or a hand-edited config.
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  if (env.RATE_LIMITER && !(await env.RATE_LIMITER.limit({ key: ip })).success) {
+    throw new HttpError(429, "rate_limited", "Zbyt wiele zapytań. Odczekaj minutę i spróbuj ponownie.");
+  }
+  // A global cap too, because rotating IPs (e.g. within an IPv6 /64) gets around the per-IP limit.
+  if (env.GLOBAL_RATE_LIMITER && !(await env.GLOBAL_RATE_LIMITER.limit({ key: "global" })).success) {
+    throw new HttpError(429, "rate_limited", "Usługa jest chwilowo przeciążona. Spróbuj ponownie za minutę.");
   }
 
   const contentType = request.headers.get("Content-Type") ?? "";

@@ -6,7 +6,8 @@ workers_dev = true
 # GEMINI_API_KEY is a secret (wrangler secret put GEMINI_API_KEY), never a var.
 [vars]
 # Comma-separated exact origins allowed to call /analyze (CORS + 403 for everyone else).
-ALLOWED_ORIGINS = "https://iboruch.github.io,http://localhost:5173,http://127.0.0.1:5173"
+# Production allows only the demo domain; local dev origins go in .dev.vars, which overrides this.
+ALLOWED_ORIGINS = "https://iboruch.github.io"
 GEMINI_MODEL = "gemini-2.5-flash"
 
 # Per-IP limit so a leaked demo URL cannot burn the free Gemini quota.
@@ -15,3 +16,9 @@ GEMINI_MODEL = "gemini-2.5-flash"
 name = "RATE_LIMITER"
 namespace_id = "1001"
 simple = { limit = 10, period = 60 }
+
+# Global cap across all clients (single key "global"), against IP rotation.
+[[ratelimits]]
+name = "GLOBAL_RATE_LIMITER"
+namespace_id = "1002"
+simple = { limit = 60, period = 60 }
