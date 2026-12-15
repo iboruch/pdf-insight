@@ -66,9 +66,11 @@ The document itself is wrapped as `<<<DOCUMENT_<random uuid>>> … <<<END_DOCUME
 
 Smaller catches from the reviews, all fixed before merge: production CORS still listed `localhost` origins (moved to `.dev.vars`); the Worker had no lint, format or CI at all (added, with `no-console` and `no-explicit-any` as errors); whitespace-only text reached the model and burned quota; the Gemini timeout stopped at the response headers, so a stalled body could hang; a long, number-heavy document could exceed the Worker's merge limit only after 8 successful chunk calls (the client now trims partials to fit); `validateFile` sat outside the `try`, so an unreadable file left the UI stuck in "busy".
 
+One more from a final code-reading pass before submission (PDFI-7): the chunker's strongest boundary was a form feed (`\f`), which could never match, because pages are joined with blank lines and `[Strona N]` markers. Long documents were therefore cut at the last paragraph break, sometimes mid-page; chunks now start at a page marker, and a test built from the real page-joining output proves it.
+
 ## How I verified
 
-- **Unit tests:** 149 frontend (+1 skipped fixture test) + 65 Worker tests (Vitest), run locally before every PR and in GitHub Actions.
+- **Unit tests:** 155 frontend (+1 skipped fixture test) + 68 Worker tests (Vitest), run locally before every PR and in GitHub Actions.
 - **Reviewer mutation checks:** for most fixes, the reviewer reverted it in a separate worktree and confirmed a test failed; config and wording changes (e.g. the CORS allowlist, prompt prose) were checked by reading. Tests that survived a mutation were treated as findings (b, f); two low-risk survivors in PR #5 were accepted as known gaps.
 - **Live smoke test** against the deployed Worker with the real 12-page contract: HTTP 200 from `gemini-3.1-flash-lite` with the schema on, about 9 s, type `umowa`, language `pl`, 2 organizations, 9 people, 22 dates, dozens of amounts, and a summary that says page 11 could not be read.
 - **Manual demo check in Chrome** at 1280 px and 360 px: upload, progress, results, JSON download and copy, history, the scanned-page warning, and XSS probes (`<img onerror>` and `<script>` in model output render as text).
