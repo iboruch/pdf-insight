@@ -1,4 +1,4 @@
-import type { AnalyzeRequest, MergeRequest } from "./validate";
+import type { AnalyzeRequest, MergeRequest } from './validate';
 
 const OUTPUT_SHAPE = `{
   "document": {
@@ -51,23 +51,23 @@ function delimit(label: string, nonce: string, content: string): string {
 }
 
 export function buildAnalyzePrompt(req: AnalyzeRequest, nonce: string): string {
-  return `Document text:\n${delimit("DOCUMENT", nonce, req.text)}\n\nReturn the JSON object now.`;
+  return `Document text:\n${delimit('DOCUMENT', nonce, req.text)}\n\nReturn the JSON object now.`;
 }
 
 // Partials echo back the caller's fileName from earlier analyze calls; strip it (and pages) so the
 // file name never reaches the model, even inside the fence.
 function withoutCallerMetadata(partial: Record<string, unknown>): Record<string, unknown> {
-  const doc = partial["document"];
-  if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return partial;
+  const doc = partial['document'];
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return partial;
   const rest: Record<string, unknown> = { ...(doc as Record<string, unknown>) };
-  delete rest["fileName"];
-  delete rest["pages"];
+  delete rest['fileName'];
+  delete rest['pages'];
   return { ...partial, document: rest };
 }
 
 export function buildMergePrompt(req: MergeRequest, nonce: string): string {
   const partials = req.partials
     .map((p, i) => `Part ${i + 1}:\n${JSON.stringify(withoutCallerMetadata(p))}`)
-    .join("\n\n");
-  return `Partial results in document order:\n${delimit("PARTIALS", nonce, partials)}\n\nReturn the merged JSON object now.`;
+    .join('\n\n');
+  return `Partial results in document order:\n${delimit('PARTIALS', nonce, partials)}\n\nReturn the merged JSON object now.`;
 }
