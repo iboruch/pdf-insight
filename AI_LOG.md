@@ -60,7 +60,7 @@ The document itself is wrapped as `<<<DOCUMENT_<random uuid>>> … <<<END_DOCUME
 
 **e. Thinking made the model too slow.** `gemini-3.5-flash` with default thinking ran past the 45 s timeout on the test contract. Extraction gains nothing from reasoning, so thinking is now configured per model family (`thinkingLevel: "minimal"` for Gemini 3, `thinkingBudget: 0` for 2.5 Flash, nothing for unknown families, because Pro rejects a zero budget), with a unit test per mapping.
 
-**f. A test that could not fail (PR #6).** The cancel test's mock never settled, so the code path that ignores a cancelled run's late result was never reached. The reviewer deleted both stale-run guards and all 10 App tests still passed. The behaviour was correct by inspection, but nothing would have caught a regression; the reviewer asked for a mock that rejects with `aborted` when the signal fires plus a case that resolves after cancel, and that test is being added in a follow-up UI PR.
+**f. A test that could not fail (PR #6).** The cancel test's mock never settled, so the code path that ignores a cancelled run's late result was never reached. The reviewer deleted both stale-run guards and all 10 App tests still passed. The behaviour was correct by inspection, but nothing would have caught a regression; the reviewer asked for a mock that rejects with `aborted` when the signal fires plus a case that resolves after cancel, and that test is added in follow-up PR [#7](https://github.com/iboruch/pdf-insight/pull/7).
 
 **g. Tooling assumed a newer Node.** The latest wrangler requires Node ≥ 22.19, while the local machine had 22.13. Rather than upgrade the toolchain mid-task, wrangler is pinned to 4.45.0 (`worker/package.json`), and the README states both Node floors.
 

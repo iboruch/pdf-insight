@@ -59,7 +59,7 @@ PR [#4](https://github.com/iboruch/pdf-insight/pull/4). Review: FIX (amount pars
 - Last 10 results in localStorage, re-validated on read.
 - Responsive from 360 px, keyboard focus management, AA contrast, `aria-live` progress.
 
-PR [#6](https://github.com/iboruch/pdf-insight/pull/6). Review: MERGE; one test gap (the cancel test could not fail) and a few low items, addressed in a follow-up UI PR.
+PR [#6](https://github.com/iboruch/pdf-insight/pull/6). Review: MERGE; one test gap (the cancel test could not fail) and a few low items, addressed in follow-up PR [#7](https://github.com/iboruch/pdf-insight/pull/7).
 
 ## PDFI-6: Documentation
 
