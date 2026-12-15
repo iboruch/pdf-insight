@@ -134,6 +134,10 @@ export function App() {
   const handleFile = async (file: File) => {
     const run = startRun();
     const startedAt = Date.now();
+    // Cancel (startRun) aborts this, which stops pdf.js; the run-id checks
+    // below then drop whatever the extraction still settles with.
+    const controller = new AbortController();
+    abortRef.current = controller;
     setState({ status: 'extracting', fileName: file.name, startedAt });
     let doc: Prepared;
     try {
@@ -145,7 +149,7 @@ export function App() {
         setState({ status: 'idle', validationError: validation.message });
         return;
       }
-      const extracted = await extractText(file);
+      const extracted = await extractText(file, controller.signal);
       if (!isCurrent(run)) return;
       doc = {
         fileName: file.name,
@@ -164,6 +168,8 @@ export function App() {
         retry: final ? null : { kind: 'extract', file },
       });
       return;
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
     }
     await analyze(doc, run, startedAt);
   };
@@ -251,6 +257,7 @@ export function App() {
             progress={{ phase: 'extracting' }}
             fileName={state.fileName}
             startedAt={state.startedAt}
+            onCancel={backToStart}
           />
         ) : null}
 

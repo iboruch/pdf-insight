@@ -84,23 +84,34 @@ const toExtractError = (error: unknown): PdfExtractError => {
   return new PdfExtractError('unknown', { cause: error });
 };
 
+/** What a cancelled extraction rejects with; callers ignore it like any stale run. */
+const abortError = () => new DOMException('Odczyt PDF został przerwany.', 'AbortError');
+
 export async function extractTextWith(
   getDocumentFn: GetDocument,
   data: Uint8Array,
+  signal?: AbortSignal,
 ): Promise<ExtractedText> {
+  if (signal?.aborted) throw abortError();
   const loadingTask = getDocumentFn({ data });
+  // Destroying the task stops the pdf.js worker mid-document; the pending
+  // load or page read then rejects and is reported as the abort below.
+  const onAbort = () => void loadingTask.destroy();
+  signal?.addEventListener('abort', onAbort, { once: true });
 
   let pdf: PDFDocumentProxy;
   try {
     pdf = await loadingTask.promise;
   } catch (error) {
+    signal?.removeEventListener('abort', onAbort);
     await loadingTask.destroy();
-    throw toExtractError(error);
+    throw signal?.aborted ? abortError() : toExtractError(error);
   }
 
   try {
     const perPageText: string[] = [];
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      if (signal?.aborted) throw abortError();
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent();
       perPageText.push(pageToText(content.items));
@@ -119,8 +130,10 @@ export async function extractTextWith(
       emptyPages: findEmptyPages(perPageText),
     };
   } catch (error) {
+    if (signal?.aborted) throw abortError();
     throw error instanceof PdfExtractError ? error : toExtractError(error);
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     await loadingTask.destroy();
   }
 }
