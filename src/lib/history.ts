@@ -55,27 +55,46 @@ function toEntry(raw: unknown): HistoryEntry | null {
   };
 }
 
-export function loadHistory(store: Store | null = defaultStore()): HistoryEntry[] {
-  if (!store) return [];
+/** Stored entries, or null when storage is missing or cannot be read. */
+function readStored(store: Store | null): HistoryEntry[] | null {
+  if (!store) return null;
+  let text: string | null;
   try {
-    const raw: unknown = JSON.parse(store.getItem(HISTORY_KEY) ?? '[]');
+    text = store.getItem(HISTORY_KEY);
+  } catch {
+    return null;
+  }
+  try {
+    const raw: unknown = JSON.parse(text ?? '[]');
     if (!Array.isArray(raw)) return [];
     return raw
       .map(toEntry)
       .filter((e): e is HistoryEntry => e !== null)
       .slice(0, MAX_HISTORY);
   } catch {
-    return [];
+    return []; // corrupt JSON: start over rather than fail
   }
+}
+
+export function loadHistory(store: Store | null = defaultStore()): HistoryEntry[] {
+  return readStored(store) ?? [];
 }
 
 /**
  * Writes the list, dropping the oldest entries while the browser reports the
- * quota is exceeded. Returns what was actually stored (or the full list when
- * storage is unavailable, so the current session still shows it).
+ * quota is exceeded. Returns the list the UI should show: what was stored, or
+ * the full list kept in memory when nothing could be written.
  */
 function save(entries: HistoryEntry[], store: Store | null): HistoryEntry[] {
   if (!store) return entries;
+  if (entries.length === 0) {
+    try {
+      store.removeItem(HISTORY_KEY);
+    } catch {
+      // History is a convenience, never a reason to fail.
+    }
+    return entries;
+  }
   for (let n = entries.length; n > 0; n--) {
     try {
       store.setItem(HISTORY_KEY, JSON.stringify(entries.slice(0, n)));
@@ -84,32 +103,37 @@ function save(entries: HistoryEntry[], store: Store | null): HistoryEntry[] {
       // Most likely QuotaExceededError: retry with one entry fewer.
     }
   }
-  try {
-    store.removeItem(HISTORY_KEY);
-  } catch {
-    // Nothing more to do; history is a convenience, never a reason to fail.
-  }
+  // Not even the newest entry fits. The older stored entries are left alone
+  // (they still fit) and the new list lives only in memory for this session.
   return entries;
 }
 
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-/** Adds an entry at the top (newest first) and keeps at most MAX_HISTORY. */
+/**
+ * Adds an entry at the top (newest first) and keeps at most MAX_HISTORY.
+ * `current` is the list on screen; it is the base when storage is unavailable,
+ * so the session still builds up a history.
+ */
 export function addToHistory(
   entry: NewHistoryEntry,
+  current: HistoryEntry[] = [],
   store: Store | null = defaultStore(),
 ): HistoryEntry[] {
   const { analyzedAt = new Date(), ...rest } = entry;
   const created: HistoryEntry = { ...rest, id: newId(), analyzedAt: analyzedAt.toISOString() };
-  return save([created, ...loadHistory(store)].slice(0, MAX_HISTORY), store);
+  const base = readStored(store) ?? current;
+  return save([created, ...base].slice(0, MAX_HISTORY), store);
 }
 
 export function removeFromHistory(
   id: string,
+  current: HistoryEntry[] = [],
   store: Store | null = defaultStore(),
 ): HistoryEntry[] {
+  const base = readStored(store) ?? current;
   return save(
-    loadHistory(store).filter((e) => e.id !== id),
+    base.filter((e) => e.id !== id),
     store,
   );
 }
