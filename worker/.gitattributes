@@ -1,0 +1,2 @@
+# Prettier enforces LF; keep LF in Windows checkouts too so format:check passes locally.
+* text=auto eol=lf
