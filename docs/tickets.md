@@ -8,8 +8,8 @@ Mirror of the Jira project **PDFI**. Each ticket was implemented by the builder 
 | PDFI-2 | Backend: Cloudflare Worker proxy for Gemini | [#1](https://github.com/iboruch/pdf-insight/pull/1), [#5](https://github.com/iboruch/pdf-insight/pull/5) | Done |
 | PDFI-3 | Upload, validation and PDF text extraction | [#3](https://github.com/iboruch/pdf-insight/pull/3) | Done |
 | PDFI-4 | AI analysis client, Zod schema, chunking | [#4](https://github.com/iboruch/pdf-insight/pull/4) | Done |
-| PDFI-5 | Results UI, JSON export, history | [#6](https://github.com/iboruch/pdf-insight/pull/6) | Done |
-| PDFI-6 | Documentation: README, AI_LOG, tickets | this PR | In review |
+| PDFI-5 | Results UI, JSON export, history | [#6](https://github.com/iboruch/pdf-insight/pull/6), [#7](https://github.com/iboruch/pdf-insight/pull/7) | Done |
+| PDFI-6 | Documentation: README, AI_LOG, tickets | [#8](https://github.com/iboruch/pdf-insight/pull/8) | Done |
 
 ## PDFI-1: Frontend scaffold + CI
 
@@ -46,7 +46,7 @@ PR [#3](https://github.com/iboruch/pdf-insight/pull/3). Review: MERGE; two low-m
 
 - Zod schema for brief §04 with strict validation; normalization of model quirks that never invents values.
 - `analyzeDocument()`: calls the Worker, validates every response, exactly one retry on a bad answer, no retry on 400/403/413/429/504, timeouts and abort.
-- Chunking ≤120 000 chars at page/paragraph boundaries, up to 8 chunks, merge call; partials trimmed to fit the Worker's merge limit.
+- Chunking ≤120 000 chars, preferring paragraph boundaries (pages are separated by blank lines), up to 8 chunks, merge call; partials trimmed to fit the Worker's merge limit.
 - Vitest tests for schema validation, normalization, chunking and the client.
 
 PR [#4](https://github.com/iboruch/pdf-insight/pull/4). Review: FIX (amount parser turned `"1,5 mln zł"` into 1.5 and `"12.500 zł"` into 12.5; merge payload could exceed the Worker limit; plus lows), then MERGE after a delta re-review.
