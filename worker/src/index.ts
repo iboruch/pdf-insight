@@ -11,7 +11,13 @@ import {
 } from './prompt';
 import { parseApiRequest } from './validate';
 
-async function analyze(request: Request, env: Env): Promise<Record<string, unknown>> {
+interface Analysis {
+  result: Record<string, unknown>;
+  model: string;
+  schema: boolean;
+}
+
+async function analyze(request: Request, env: Env): Promise<Analysis> {
   // Missing bindings fail open on purpose: the limiter is quota protection, not access control
   // (CORS + the key staying server-side are), and wrangler always provisions both bindings from
   // wrangler.toml, so they are only absent in unit tests or a hand-edited config.
@@ -51,9 +57,15 @@ async function analyze(request: Request, env: Env): Promise<Record<string, unkno
   }
 
   const nonce = crypto.randomUUID();
-  const result = await generateJson({
+  const {
+    json: result,
+    model,
+    schema,
+  } = await generateJson({
     apiKey: env.GEMINI_API_KEY,
     model: env.GEMINI_MODEL || DEFAULT_MODEL,
+    fallbackModel: env.GEMINI_FALLBACK_MODEL,
+    useSchema: env.GEMINI_USE_SCHEMA?.trim().toLowerCase() !== 'false',
     systemInstruction:
       input.mode === 'analyze' ? ANALYZE_SYSTEM_INSTRUCTION : MERGE_SYSTEM_INSTRUCTION,
     prompt:
@@ -65,7 +77,7 @@ async function analyze(request: Request, env: Env): Promise<Record<string, unkno
   if (typeof doc === 'object' && doc !== null && !Array.isArray(doc)) {
     result['document'] = { ...doc, fileName: input.fileName, pages: input.pages };
   }
-  return result;
+  return { result, model, schema };
 }
 
 export default {
@@ -92,7 +104,14 @@ export default {
     }
 
     try {
-      return jsonResponse(200, { result: await analyze(request, env) }, cors);
+      const { result, model, schema } = await analyze(request, env);
+      // Diagnostic only (visible in devtools/curl, not exposed to page JS): which model answered,
+      // and whether the response schema was in force, so a live fallback is observable.
+      return jsonResponse(
+        200,
+        { result },
+        { ...cors, 'X-Gemini-Model': model, 'X-Gemini-Schema': schema ? 'on' : 'off' },
+      );
     } catch (err) {
       const httpErr =
         err instanceof HttpError
