@@ -83,15 +83,22 @@ async function analyze(request: Request, env: Env): Promise<Analysis> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
-    if (pathname !== '/analyze') {
-      return errorResponse(new HttpError(404, 'not_found', 'Nie znaleziono.'));
-    }
-
     const origin = request.headers.get('Origin');
-    if (origin === null || !parseAllowedOrigins(env.ALLOWED_ORIGINS).has(origin)) {
-      return errorResponse(new HttpError(403, 'forbidden_origin', 'Brak dostępu z tej domeny.'));
+    const allowed = origin !== null && parseAllowedOrigins(env.ALLOWED_ORIGINS).has(origin);
+    const forbidden = () =>
+      errorResponse(new HttpError(403, 'forbidden_origin', 'Brak dostępu z tej domeny.'));
+
+    // A foreign page gets nothing it could read, whatever the path.
+    if (origin !== null && !allowed) return forbidden();
+    // Errors for the app's own origin carry CORS headers too; without them the
+    // browser hides the JSON body and the app only sees an opaque network error.
+    const cors = allowed ? corsHeaders(origin) : {};
+
+    if (pathname !== '/analyze') {
+      return errorResponse(new HttpError(404, 'not_found', 'Nie znaleziono.'), cors);
     }
-    const cors = corsHeaders(origin);
+    // No Origin at all (curl, server-to-server) is not a browser the app runs in.
+    if (!allowed) return forbidden();
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: cors });
