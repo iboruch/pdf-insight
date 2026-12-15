@@ -109,11 +109,12 @@ describe('App', () => {
 
   it('shows the error with a retry that re-runs analysis without re-reading the file', async () => {
     extractMock.mockResolvedValue(extracted());
+    let finishRetry: (result: ReturnType<typeof sampleResult>) => void = () => undefined;
     analyzeMock
       .mockRejectedValueOnce(
         new AnalysisError('upstream', 'Usługa AI jest chwilowo niedostępna. Spróbuj ponownie.'),
       )
-      .mockResolvedValueOnce(sampleResult());
+      .mockImplementationOnce(() => new Promise((resolve) => (finishRetry = resolve)));
     render(<App />);
     upload();
 
@@ -122,7 +123,11 @@ describe('App', () => {
     );
     expect(screen.getByRole('button', { name: 'Wybierz inny plik' })).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }));
+    // The retry button disappears; focus lands on the picker that stays mounted.
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(document.activeElement?.textContent).toBe('Wybierz plik');
 
+    finishRetry(sampleResult());
     expect(await screen.findByText(SUMMARY)).toBeDefined();
     expect(extractMock).toHaveBeenCalledTimes(1);
     expect(analyzeMock).toHaveBeenCalledTimes(2);
@@ -149,13 +154,18 @@ describe('App', () => {
     ).toBeDefined();
   });
 
-  it('reports chunk progress and can be cancelled', async () => {
+  it('reports chunk progress, and cancel returns to the start without an error', async () => {
     extractMock.mockResolvedValue(extracted());
     let signal: AbortSignal | undefined;
+    // Like the real analyzeDocument: rejects with "aborted" once the signal fires.
     analyzeMock.mockImplementation((options: AnalyzeOptions) => {
       signal = options.signal;
       options.onProgress?.(2, 4);
-      return new Promise(() => undefined); // never settles: the user cancels
+      return new Promise((_, reject) => {
+        options.signal?.addEventListener('abort', () =>
+          reject(new AnalysisError('aborted', 'Analiza została przerwana.')),
+        );
+      });
     });
     render(<App />);
     upload();
@@ -163,10 +173,29 @@ describe('App', () => {
     expect(await screen.findAllByText('Analizuję część 2 z 3…')).not.toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Anuluj' }));
     expect(signal?.aborted).toBe(true);
+    // Let the rejection propagate: the cancelled run must not surface as an error.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('Analizuję część 2 z 3…')).toBeNull();
     expect(screen.getByRole('button', { name: 'Wybierz plik' }).getAttribute('aria-disabled')).toBe(
       null,
     );
+  });
+
+  it('ignores a result that arrives after cancel', async () => {
+    extractMock.mockResolvedValue(extracted());
+    let finish: (result: ReturnType<typeof sampleResult>) => void = () => undefined;
+    analyzeMock.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    render(<App />);
+    upload();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Anuluj' }));
+    finish(sampleResult());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(SUMMARY)).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Ostatnie analizy' })).toBeNull();
+    expect(localStorage.length).toBe(0);
   });
 
   it('downloads exactly the validated result as <name>.insight.json', async () => {
@@ -215,8 +244,20 @@ describe('App', () => {
 
     fireEvent.click(history.getByRole('button', { name: 'Usuń z historii: stara.pdf' }));
     expect(history.getAllByRole('listitem')).toHaveLength(1);
+    // Focus moves to the row that took the removed one's place.
+    expect(document.activeElement?.textContent).toContain('nowa.pdf');
+
     fireEvent.click(history.getByRole('button', { name: 'Wyczyść historię' }));
     expect(screen.queryByRole('region', { name: 'Ostatnie analizy' })).toBeNull();
+    // A result is still shown, so focus goes to its heading.
+    expect(document.activeElement?.textContent).toBe('Wyniki analizy');
     expect(localStorage.length).toBe(0);
+  });
+
+  it('moves focus to the picker when history is cleared from the start screen', () => {
+    addToHistory({ fileName: 'a.pdf', result: sampleResult(), emptyPages: [], truncated: false });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Wyczyść historię' }));
+    expect(document.activeElement?.textContent).toBe('Wybierz plik');
   });
 });

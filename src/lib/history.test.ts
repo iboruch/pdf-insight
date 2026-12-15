@@ -40,8 +40,8 @@ describe('history', () => {
 
   it('adds entries newest first and reads them back', () => {
     const store = memoryStore();
-    addToHistory(entry('a.pdf'), store);
-    addToHistory(entry('b.pdf'), store);
+    addToHistory(entry('a.pdf'), [], store);
+    addToHistory(entry('b.pdf'), [], store);
     const list = loadHistory(store);
     expect(list.map((e) => e.fileName)).toEqual(['b.pdf', 'a.pdf']);
     expect(list[0]?.analyzedAt).toBe('2026-12-15T10:00:00.000Z');
@@ -52,7 +52,7 @@ describe('history', () => {
 
   it(`keeps only the last ${MAX_HISTORY} results`, () => {
     const store = memoryStore();
-    for (let i = 1; i <= MAX_HISTORY + 2; i++) addToHistory(entry(`${i}.pdf`), store);
+    for (let i = 1; i <= MAX_HISTORY + 2; i++) addToHistory(entry(`${i}.pdf`), [], store);
     const list = loadHistory(store);
     expect(list).toHaveLength(MAX_HISTORY);
     expect(list[0]?.fileName).toBe(`${MAX_HISTORY + 2}.pdf`);
@@ -60,7 +60,7 @@ describe('history', () => {
   });
 
   it('drops entries that are not valid instead of failing', () => {
-    const good = addToHistory(entry('ok.pdf'), memoryStore())[0];
+    const good = addToHistory(entry('ok.pdf'), [], memoryStore())[0];
     const store = memoryStore({
       [HISTORY_KEY]: JSON.stringify([
         good,
@@ -80,23 +80,47 @@ describe('history', () => {
 
   it('removes one entry and clears all', () => {
     const store = memoryStore();
-    addToHistory(entry('a.pdf'), store);
-    const [b] = addToHistory(entry('b.pdf'), store);
-    expect(removeFromHistory(b?.id ?? '', store).map((e) => e.fileName)).toEqual(['a.pdf']);
+    addToHistory(entry('a.pdf'), [], store);
+    const [b] = addToHistory(entry('b.pdf'), [], store);
+    expect(removeFromHistory(b?.id ?? '', [], store).map((e) => e.fileName)).toEqual(['a.pdf']);
     expect(loadHistory(store)).toHaveLength(1);
     expect(clearHistory(store)).toEqual([]);
     expect(store.data.has(HISTORY_KEY)).toBe(false);
   });
 
   it('drops the oldest entries when the storage quota is exceeded', () => {
-    const one = JSON.stringify(addToHistory(entry(), memoryStore())).length;
+    const one = JSON.stringify(addToHistory(entry(), [], memoryStore())).length;
     // Room for roughly two entries.
     const store = memoryStore({}, one * 2 + 10);
-    addToHistory(entry('1.pdf'), store);
-    addToHistory(entry('2.pdf'), store);
-    const saved = addToHistory(entry('3.pdf'), store);
+    addToHistory(entry('1.pdf'), [], store);
+    addToHistory(entry('2.pdf'), [], store);
+    const saved = addToHistory(entry('3.pdf'), [], store);
     expect(saved.map((e) => e.fileName)).toEqual(['3.pdf', '2.pdf']);
     expect(loadHistory(store).map((e) => e.fileName)).toEqual(['3.pdf', '2.pdf']);
+  });
+
+  it('keeps a session list in memory when storage is unavailable', () => {
+    let list = addToHistory(entry('a.pdf'), [], null);
+    list = addToHistory(entry('b.pdf'), list, null);
+    expect(list.map((e) => e.fileName)).toEqual(['b.pdf', 'a.pdf']);
+    list = removeFromHistory(list[0]?.id ?? '', list, null);
+    expect(list.map((e) => e.fileName)).toEqual(['a.pdf']);
+  });
+
+  it('keeps older stored entries when not even the newest one fits', () => {
+    const store = memoryStore();
+    addToHistory(entry('stary.pdf'), [], store);
+    const stored = store.data.get(HISTORY_KEY);
+    const big = { ...entry('duzy.pdf'), result: sampleResult({ summary: 'x'.repeat(5000) }) };
+    const tight = {
+      ...store,
+      setItem: () => {
+        throw new DOMException('full', 'QuotaExceededError');
+      },
+    };
+    const shown = addToHistory(big, [], tight);
+    expect(shown.map((e) => e.fileName)).toEqual(['duzy.pdf', 'stary.pdf']);
+    expect(store.data.get(HISTORY_KEY)).toBe(stored);
   });
 
   it('never throws when storage itself fails', () => {
@@ -112,7 +136,7 @@ describe('history', () => {
       },
     };
     expect(loadHistory(broken)).toEqual([]);
-    expect(addToHistory(entry(), broken)).toHaveLength(1);
+    expect(addToHistory(entry(), [], broken)).toHaveLength(1);
     expect(clearHistory(broken)).toEqual([]);
   });
 });
