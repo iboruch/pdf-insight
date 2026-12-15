@@ -7,3 +7,6 @@ dist/
 .dev.vars
 *.log
 coverage/
+
+# Local test documents (e.g. the recruiter-provided contract) are never committed.
+fixtures/
