@@ -8,7 +8,12 @@ workers_dev = true
 # Comma-separated exact origins allowed to call /analyze (CORS + 403 for everyone else).
 # Production allows only the demo domain; local dev origins go in .dev.vars, which overrides this.
 ALLOWED_ORIGINS = "https://iboruch.github.io"
-GEMINI_MODEL = "gemini-2.5-flash"
+# 2.5 Flash is closed to new API users (404). 3.1 Flash-Lite answered the 12-page test contract in ~11 s.
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+# Tried once when the primary answers 5xx or 404 (not after a timeout, not on 429/400).
+GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+# Constrained JSON output (responseJsonSchema). Set to "false" to switch it off without a code change.
+GEMINI_USE_SCHEMA = "true"
 
 # Per-IP limit so a leaked demo URL cannot burn the free Gemini quota.
 # namespace_id only has to be unique within the Cloudflare account.
