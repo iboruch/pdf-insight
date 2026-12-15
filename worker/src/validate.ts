@@ -12,7 +12,11 @@ const base = {
 const analyzeSchema = z.strictObject({
   mode: z.literal("analyze"),
   ...base,
-  text: z.string().min(1).max(MAX_TEXT_CHARS),
+  // Whitespace-only text (e.g. a scan without a text layer) would only burn model quota.
+  text: z
+    .string()
+    .max(MAX_TEXT_CHARS)
+    .refine((t) => t.trim().length > 0),
 });
 
 const mergeSchema = z.strictObject({
