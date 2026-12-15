@@ -1,7 +1,9 @@
 name: Worker CI
 
 on:
+  # push is limited to main so a PR branch does not run the same job twice (Actions minutes are tight).
   push:
+    branches: [main]
     paths: ['worker/**', '.github/workflows/worker.yml']
   pull_request:
     paths: ['worker/**', '.github/workflows/worker.yml']
