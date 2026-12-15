@@ -108,26 +108,49 @@ function save(entries: HistoryEntry[], store: Store | null): HistoryEntry[] | nu
   return null;
 }
 
-/**
- * Stored entries plus those on screen that storage lacks: results kept only in
- * memory because a write failed. Rebuilding from storage alone would silently
- * drop them from the list.
- */
+// Ids of entries shown this session that no write managed to store. Only
+// these are merged back from the on-screen list: any other entry missing from
+// storage was deleted (possibly in another tab) and must stay deleted.
+const memoryOnly = new Set<string>();
+
+const newestFirst = (a: HistoryEntry, b: HistoryEntry) =>
+  a.analyzedAt < b.analyzedAt ? 1 : a.analyzedAt > b.analyzedAt ? -1 : 0;
+
+/** Stored entries plus the memory-only ones on screen, newest first. */
 function withSessionEntries(
   stored: HistoryEntry[] | null,
   current: HistoryEntry[],
 ): HistoryEntry[] {
   if (!stored) return current;
   const ids = new Set(stored.map((e) => e.id));
-  return [...stored, ...current.filter((e) => !ids.has(e.id))];
+  const extra = current.filter((e) => memoryOnly.has(e.id) && !ids.has(e.id));
+  return [...stored, ...extra].sort(newestFirst);
+}
+
+/** Saves `list`; if nothing could be written, remembers what is only in memory. */
+function persist(
+  list: HistoryEntry[],
+  stored: HistoryEntry[] | null,
+  store: Store | null,
+): HistoryEntry[] {
+  const saved = save(list, store);
+  if (saved) {
+    memoryOnly.clear();
+    return saved;
+  }
+  // The write failed, so storage still holds `stored`.
+  const storedIds = new Set((stored ?? []).map((e) => e.id));
+  for (const e of list) if (!storedIds.has(e.id)) memoryOnly.add(e.id);
+  return list;
 }
 
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 /**
  * Adds an entry at the top (newest first) and keeps at most MAX_HISTORY.
- * `current` is the list on screen; it is the base when storage is unavailable
- * and is kept when a write fails, so the session still builds up a history.
+ * `current` is the list on screen; it is the base when storage is unavailable,
+ * and its memory-only entries are kept when writes fail, so the session still
+ * builds up a history.
  */
 export function addToHistory(
   entry: NewHistoryEntry,
@@ -137,10 +160,11 @@ export function addToHistory(
   const { analyzedAt = new Date(), ...rest } = entry;
   const created: HistoryEntry = { ...rest, id: newId(), analyzedAt: analyzedAt.toISOString() };
   const stored = readStored(store);
-  return (
-    save([created, ...(stored ?? current)].slice(0, MAX_HISTORY), store) ??
-    [created, ...withSessionEntries(stored, current)].slice(0, MAX_HISTORY)
-  );
+  // Stable sort: with equal timestamps the new entry stays on top.
+  const list = [created, ...withSessionEntries(stored, current)]
+    .sort(newestFirst)
+    .slice(0, MAX_HISTORY);
+  return persist(list, stored, store);
 }
 
 export function removeFromHistory(
@@ -148,13 +172,13 @@ export function removeFromHistory(
   current: HistoryEntry[] = [],
   store: Store | null = defaultStore(),
 ): HistoryEntry[] {
-  // Merged even when writes work: removing the last stored entry succeeds via
-  // removeItem, which must not also wipe the entries that live only in memory.
-  const list = withSessionEntries(readStored(store), current).filter((e) => e.id !== id);
-  return save(list, store) ?? list;
+  const stored = readStored(store);
+  const list = withSessionEntries(stored, current).filter((e) => e.id !== id);
+  return persist(list, stored, store);
 }
 
 export function clearHistory(store: Store | null = defaultStore()): HistoryEntry[] {
+  memoryOnly.clear();
   try {
     store?.removeItem(HISTORY_KEY);
   } catch {
