@@ -149,13 +149,18 @@ describe('App', () => {
     ).toBeDefined();
   });
 
-  it('reports chunk progress and can be cancelled', async () => {
+  it('reports chunk progress, and cancel returns to the start without an error', async () => {
     extractMock.mockResolvedValue(extracted());
     let signal: AbortSignal | undefined;
+    // Like the real analyzeDocument: rejects with "aborted" once the signal fires.
     analyzeMock.mockImplementation((options: AnalyzeOptions) => {
       signal = options.signal;
       options.onProgress?.(2, 4);
-      return new Promise(() => undefined); // never settles: the user cancels
+      return new Promise((_, reject) => {
+        options.signal?.addEventListener('abort', () =>
+          reject(new AnalysisError('aborted', 'Analiza została przerwana.')),
+        );
+      });
     });
     render(<App />);
     upload();
@@ -163,10 +168,29 @@ describe('App', () => {
     expect(await screen.findAllByText('Analizuję część 2 z 3…')).not.toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Anuluj' }));
     expect(signal?.aborted).toBe(true);
+    // Let the rejection propagate: the cancelled run must not surface as an error.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('Analizuję część 2 z 3…')).toBeNull();
     expect(screen.getByRole('button', { name: 'Wybierz plik' }).getAttribute('aria-disabled')).toBe(
       null,
     );
+  });
+
+  it('ignores a result that arrives after cancel', async () => {
+    extractMock.mockResolvedValue(extracted());
+    let finish: (result: ReturnType<typeof sampleResult>) => void = () => undefined;
+    analyzeMock.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    render(<App />);
+    upload();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Anuluj' }));
+    finish(sampleResult());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(SUMMARY)).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Ostatnie analizy' })).toBeNull();
+    expect(localStorage.length).toBe(0);
   });
 
   it('downloads exactly the validated result as <name>.insight.json', async () => {
