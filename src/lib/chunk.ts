@@ -17,8 +17,18 @@ export interface ChunkResult {
   truncated: boolean;
 }
 
-// Preferred cut points, strongest first: page break (form feed), paragraph, line, sentence, word.
-const BOUNDARIES = ['\f', '\n\n', '\n', '. ', ' '] as const;
+// Preferred cut points, strongest first: the start of a page (the "[Strona N]"
+// marker joinPages puts after a blank line), paragraph, line, sentence, word.
+// `keep` is how much of the match stays in the current chunk: a page cut keeps
+// only the blank line, so the marker opens the next chunk and the model still
+// knows which page that text is from.
+const BOUNDARIES = [
+  { text: '\n\n[Strona ', keep: 2 },
+  { text: '\n\n', keep: 2 },
+  { text: '\n', keep: 1 },
+  { text: '. ', keep: 2 },
+  { text: ' ', keep: 1 },
+] as const;
 
 // A boundary in the first half of the window would produce a needlessly small chunk.
 const MIN_FILL = 0.5;
@@ -27,9 +37,9 @@ const MIN_FILL = 0.5;
 export function findCut(text: string, max: number): number {
   if (text.length <= max) return text.length;
   const window = text.slice(0, max);
-  for (const boundary of BOUNDARIES) {
+  for (const { text: boundary, keep } of BOUNDARIES) {
     const at = window.lastIndexOf(boundary);
-    if (at >= max * MIN_FILL) return at + boundary.length;
+    if (at >= max * MIN_FILL) return at + keep;
   }
   return max; // one enormous "word": hard cut
 }

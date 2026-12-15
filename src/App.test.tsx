@@ -189,12 +189,62 @@ describe('App', () => {
     render(<App />);
     upload();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Anuluj' }));
+    // Extraction has its own "Anuluj" now; wait for the analysis one, or the
+    // click could land on the extraction button just as it is replaced.
+    await vi.waitFor(() => expect(analyzeMock).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Anuluj' }));
     finish(sampleResult());
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText(SUMMARY)).toBeNull();
     expect(screen.queryByRole('region', { name: 'Ostatnie analizy' })).toBeNull();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('cancels during extraction: stops pdf.js and returns to the picker', async () => {
+    let signal: AbortSignal | undefined;
+    // Like the real extractText: rejects once the signal fires.
+    extractMock.mockImplementation((_file: File, abortSignal?: AbortSignal) => {
+      signal = abortSignal;
+      return new Promise((_, reject) => {
+        abortSignal?.addEventListener('abort', () =>
+          reject(new DOMException('przerwano', 'AbortError')),
+        );
+      });
+    });
+    render(<App />);
+    upload();
+
+    // The header check runs first; cancel once pdf.js is actually working.
+    await vi.waitFor(() => expect(extractMock).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Anuluj' }));
+    expect(signal?.aborted).toBe(true);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Anuluj' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Wybierz plik' }).getAttribute('aria-disabled')).toBe(
+      null,
+    );
+    expect(document.activeElement?.textContent).toBe('Wybierz plik');
+    expect(analyzeMock).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('ignores an extraction that finishes after cancel', async () => {
+    let finish: (value: ExtractedText) => void = () => undefined;
+    extractMock.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    analyzeMock.mockResolvedValue(sampleResult());
+    render(<App />);
+    upload();
+
+    await vi.waitFor(() => expect(extractMock).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Anuluj' }));
+    finish(extracted());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(SUMMARY)).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Ostatnie analizy' })).toBeNull();
+    expect(analyzeMock).not.toHaveBeenCalled();
     expect(localStorage.length).toBe(0);
   });
 

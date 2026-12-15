@@ -15,7 +15,8 @@ const loadPdfjs = async () => {
   return pdfjs;
 };
 
-export async function extractText(file: File): Promise<ExtractedText> {
+/** Rejects with an AbortError once `signal` fires; pdf.js work is stopped too. */
+export async function extractText(file: File, signal?: AbortSignal): Promise<ExtractedText> {
   const [pdfjs, buffer] = await Promise.all([loadPdfjs(), file.arrayBuffer()]);
-  return extractTextWith(pdfjs.getDocument, new Uint8Array(buffer));
+  return extractTextWith(pdfjs.getDocument, new Uint8Array(buffer), signal);
 }

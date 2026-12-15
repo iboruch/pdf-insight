@@ -30,9 +30,9 @@ _A real run on the 12-page test contract. Page 11 is a scanned annex with no tex
 | F-03 | MUST     | 3-5 sentence summary in the document's language, nothing invented | Done. Enforced by the server-side prompt; temperature 0.1.                                                                                                                                                                                                                                |
 | F-04 | MUST     | Structured data matching the §04 schema, validated before display | Done. Gemini `responseJsonSchema` on the server, then normalization + Zod validation in the browser.                                                                                                                                                                                      |
 | F-05 | MUST     | View + export                                                     | Done. Result cards, collapsible JSON preview, "Pobierz JSON" (`<name>.insight.json`) and "Kopiuj JSON".                                                                                                                                                                                   |
-| F-06 | MUST     | UI states: loading, error with retry, empty state                 | Done. Phase-by-phase progress with elapsed time and Cancel; Polish errors; "Spróbuj ponownie" reuses the extracted text; no retry button for errors that would repeat.                                                                                                                    |
+| F-06 | MUST     | UI states: loading, error with retry, empty state                 | Done. Phase-by-phase progress with elapsed time and Cancel (during text extraction too); Polish errors; "Spróbuj ponownie" reuses the extracted text; no retry button for errors that would repeat.                                                                                       |
 | F-07 | MUST     | Public demo on GitHub Pages                                       | Done. Deployed by GitHub Actions on every push to `main`.                                                                                                                                                                                                                                 |
-| F-08 | SHOULD   | Long documents: chunking + merging                                | Done. Chunks of ≤120 000 chars that prefer paragraph boundaries (pages are separated by blank lines), up to 8 chunks, then one merge call. Beyond that the text is truncated and the UI says so.                                                                                          |
+| F-08 | SHOULD   | Long documents: chunking + merging                                | Done. Chunks of ≤120 000 chars that start at a page (`[Strona N]` marker) where possible, then at a paragraph, up to 8 chunks, then one merge call. Beyond that the text is truncated and the UI says so.                                                                                 |
 | F-09 | SHOULD   | Local history                                                     | Done. Last 10 results in `localStorage`, re-validated on read; open, delete, clear.                                                                                                                                                                                                       |
 | F-10 | COULD    | OCR for scans                                                     | **Not done.** Pages without a text layer are detected and listed in a warning, and the model gets a placeholder (`[Strona 11: brak warstwy tekstowej — treść niedostępna]`) so it reports them as unreadable instead of guessing. A fully scanned PDF gets a clear "no text layer" error. |
 
@@ -62,7 +62,7 @@ flowchart LR
 ```
 
 1. The browser validates the file and extracts text with pdf.js. Only the text (plus file name and page count) is sent; the PDF itself stays on the device.
-2. Text up to 120 000 chars is one request. Longer text is split at the strongest boundary in the second half of each 120k window (paragraph, which includes page breaks, then line, sentence, word), analyzed chunk by chunk (sequentially, to stay under the rate limit), and the partial results are merged by one more model call. At most 8 chunks (up to 960k chars); anything beyond is dropped with a visible warning.
+2. Text up to 120 000 chars is one request. Longer text is split at the strongest boundary in the second half of each 120k window (the start of a page, so its `[Strona N]` marker opens the next chunk, then paragraph, line, sentence, word), analyzed chunk by chunk (sequentially, to stay under the rate limit), and the partial results are merged by one more model call. At most 8 chunks (up to 960k chars); anything beyond is dropped with a visible warning.
 3. The Worker checks origin, rate limits, body size and input shape, builds the prompt itself and calls Gemini with a JSON schema. It overwrites `document.fileName` and `document.pages` with the caller's values (facts the model should not be trusted to copy).
 4. The browser normalizes harmless formatting quirks, validates with Zod and retries once if the answer is unusable. Then it shows the result, saves it to history and offers the `.json` download.
 
@@ -179,17 +179,17 @@ docs/           BRIEF.md (task spec), tickets.md (Jira mirror), screenshot.jpg
 
 ## Testing
 
-**214 tests**, all passing: 149 in the frontend (plus 1 skipped) and 65 in the Worker (Vitest).
+**225 tests**, all passing: 157 in the frontend (plus 1 skipped) and 68 in the Worker (Vitest).
 
 - **Frontend (`npm test`, 9 files):**
   - Schema validation per brief §04: the §04 example is accepted verbatim; wrong enums, non-ISO dates (incl. `2026-02-30`), non-ISO currencies and missing fields are rejected.
   - Normalization: number formats (`12 500,00 zł`, `12.500`, `1,5 mln zł` → dropped, `5%` → dropped), currencies, dates, languages, type stems, missing lists read as empty.
-  - Chunking boundaries and truncation; merge-payload trimming under the Worker's limit.
+  - Chunking at page markers and other boundaries, truncation; merge-payload trimming under the Worker's limit.
   - API client: exactly one retry, error mapping per status, abort, timeouts (including a body that never finishes).
-  - History: re-validation on read, corrupt storage, quota errors.
-  - File validation (10 MB boundary on both sides, magic bytes), extraction error mapping, dropzone keyboard and drop behaviour, the App flow (upload → results, retry, cancel, errors).
+  - History: re-validation on read, corrupt storage, quota errors (including storage that rejects every write).
+  - File validation (10 MB boundary on both sides, magic bytes), extraction error mapping, dropzone keyboard and drop behaviour, the App flow (upload → results, retry, cancel during extraction and analysis, errors).
   - The skipped test extracts the real 12-page test contract; it runs only when the file is placed in `fixtures/` (gitignored, so the recruiter's PDF is never committed).
-- **Worker (`cd worker && npm test`, 2 files):** CORS allow/deny including a prefix-spoofed origin, preflight, 404/405, declared and actual body over 1 MB, invalid inputs, per-IP and global rate limits, the injection guard (system instruction sent, matching nonce fence, fresh nonce per request, file name never in the prompt), key in the header and not the URL, upstream error mapping, schema on/off and retry without schema, fallback on 5xx/404 and not on 429/timeout, the 80 s budget, stalled-body timeout.
+- **Worker (`cd worker && npm test`, 2 files):** CORS allow/deny including a prefix-spoofed origin, preflight, 404/405 with CORS headers for the allowed origin, declared and actual body over 1 MB, invalid inputs, per-IP and global rate limits, the injection guard (system instruction sent, matching nonce fence, fresh nonce per request, file name never in the prompt), key in the header and not the URL, upstream error mapping, schema on/off and retry without schema, fallback on 5xx/404 and not on 429/timeout, the 80 s budget, stalled-body timeout.
 - **Beyond unit tests:** for most fixes the independent reviewer re-ran the suite with the fix reverted (mutation checks) to prove the tests can fail, while config and wording changes were checked by reading; a live smoke test with the real contract against the deployed Worker; a manual check of the demo in Chrome at 1280 px and 360 px. See [AI_LOG.md](AI_LOG.md#how-i-verified).
 
 ## Known limitations

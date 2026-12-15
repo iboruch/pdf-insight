@@ -130,14 +130,42 @@ describe('CORS', () => {
     const res = await worker.fetch(new Request(URL_, { headers: { Origin: ALLOWED } }), makeEnv());
     expect(res.status).toBe(405);
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe(ALLOWED);
+    expect(res.headers.get('Allow')).toBe('POST, OPTIONS');
+    expect(((await res.json()) as ErrorBody).error.code).toBe('method_not_allowed');
   });
 
-  it('returns 404 for other paths', async () => {
+  it('rejects GET from a foreign origin with 403, without CORS headers', async () => {
+    const res = await worker.fetch(
+      new Request(URL_, { headers: { Origin: 'https://evil.example' } }),
+      makeEnv(),
+    );
+    expect(res.status).toBe(403);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull();
+  });
+
+  it('returns 404 for other paths, with CORS headers for an allowed origin', async () => {
     const res = await worker.fetch(
       new Request('https://x.workers.dev/', { headers: { Origin: ALLOWED } }),
       makeEnv(),
     );
     expect(res.status).toBe(404);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe(ALLOWED);
+    expect(((await res.json()) as ErrorBody).error.code).toBe('not_found');
+  });
+
+  it('returns 403 without CORS headers for other paths from a foreign origin', async () => {
+    const res = await worker.fetch(
+      new Request('https://x.workers.dev/', { headers: { Origin: 'https://evil.example' } }),
+      makeEnv(),
+    );
+    expect(res.status).toBe(403);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull();
+  });
+
+  it('returns 404 without CORS headers for other paths without an Origin', async () => {
+    const res = await worker.fetch(new Request('https://x.workers.dev/'), makeEnv());
+    expect(res.status).toBe(404);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull();
   });
 });
 

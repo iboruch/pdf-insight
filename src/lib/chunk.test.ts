@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_CHUNKS, MAX_CHUNK_CHARS, chunkText, findCut } from './chunk';
+import { joinPages } from './pdfText';
 
 describe('chunkText', () => {
   it('returns one chunk when the text fits', () => {
@@ -16,10 +17,24 @@ describe('chunkText', () => {
   });
 
   it('prefers page breaks over paragraph breaks', () => {
-    const page1 = 'Strona 1.\n\nAkapit 2.';
-    const page2 = 'Strona 2.';
-    const { chunks } = chunkText(`${page1}\f${page2}`, { maxChunkChars: 25 });
-    expect(chunks).toEqual([page1, page2]);
+    const text = joinPages(['Akapit 1.\n\nAkapit 2.', 'Akapit 3.']);
+    const { chunks } = chunkText(text, { maxChunkChars: 40 });
+    expect(chunks).toEqual(['[Strona 1]\nAkapit 1.\n\nAkapit 2.', '[Strona 2]\nAkapit 3.']);
+  });
+
+  it('starts every chunk at a page marker of the extracted text', () => {
+    // Each page has a paragraph break later than the next page's marker could
+    // be, so only the page-marker preference explains the cuts.
+    const pages = Array.from(
+      { length: 6 },
+      (_, i) => `${String(i).repeat(40)}\n\n${String(i).repeat(40)}`,
+    );
+    const text = joinPages(pages);
+    const { chunks, truncated } = chunkText(text, { maxChunkChars: 150, maxChunks: 100 });
+    expect(truncated).toBe(false);
+    expect(chunks).toHaveLength(pages.length);
+    chunks.forEach((chunk, i) => expect(chunk.startsWith(`[Strona ${i + 1}]\n`)).toBe(true));
+    expect(chunks.join('\n\n')).toBe(text);
   });
 
   it('splits at paragraph boundaries when there are no page breaks', () => {
@@ -45,16 +60,16 @@ describe('chunkText', () => {
   });
 
   it('caps the number of chunks and reports truncation', () => {
-    const page = 'p'.repeat(90);
-    const text = Array.from({ length: 12 }, () => page).join('\f');
+    const page = 'p'.repeat(80);
+    const text = joinPages(Array.from({ length: 12 }, () => page));
     const { chunks, truncated } = chunkText(text, { maxChunkChars: 100, maxChunks: 3 });
-    expect(chunks).toEqual([page, page, page]);
+    expect(chunks).toEqual([1, 2, 3].map((n) => `[Strona ${n}]\n${page}`));
     expect(truncated).toBe(true);
   });
 
   it('uses the production limits by default', () => {
-    const page = 'a'.repeat(MAX_CHUNK_CHARS - 10);
-    const text = Array.from({ length: MAX_CHUNKS + 1 }, () => page).join('\f');
+    const page = 'a'.repeat(MAX_CHUNK_CHARS - 20);
+    const text = joinPages(Array.from({ length: MAX_CHUNKS + 1 }, () => page));
     const { chunks, truncated } = chunkText(text);
     expect(chunks).toHaveLength(MAX_CHUNKS);
     expect(truncated).toBe(true);
@@ -63,8 +78,8 @@ describe('chunkText', () => {
 
 describe('findCut', () => {
   it('ignores boundaries that would leave a tiny chunk', () => {
-    // The only page break sits at 10% of the window, so the sentence boundary wins.
-    const text = `ab\f${'c'.repeat(60)}. ${'d'.repeat(60)}`;
+    // The only page marker sits at 13% of the window, so the sentence boundary wins.
+    const text = joinPages(['ab', `${'c'.repeat(60)}. ${'d'.repeat(60)}`]);
     expect(findCut(text, 100)).toBe(text.indexOf('. ') + 2);
   });
 });

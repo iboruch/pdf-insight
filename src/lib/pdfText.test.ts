@@ -2,7 +2,7 @@
 /// <reference types="node" />
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { PdfExtractError, extractTextWith, joinPages } from './pdfText';
 
@@ -74,6 +74,36 @@ describe('extractTextWith', () => {
       destroy: async () => undefined,
     })) as unknown as typeof getDocument;
     await expectExtractError(extractTextWith(fakeGetDocument, new Uint8Array()), 'password');
+  });
+
+  it('destroys the pdf.js loading task when the signal aborts', async () => {
+    const destroy = vi.fn(async () => undefined);
+    let failLoad: (reason: unknown) => void = () => undefined;
+    const fakeGetDocument = (() => ({
+      promise: new Promise((_, reject) => (failLoad = reject)),
+      destroy: async () => {
+        await destroy();
+        // Like pdf.js: destroying a task that is still loading rejects its promise.
+        failLoad(Object.assign(new Error('Loading aborted'), { name: 'AbortException' }));
+      },
+    })) as unknown as typeof getDocument;
+    const controller = new AbortController();
+    const extraction = extractTextWith(fakeGetDocument, new Uint8Array(), controller.signal);
+    controller.abort();
+    const error: unknown = await extraction.catch((e: unknown) => e);
+    expect(destroy).toHaveBeenCalled();
+    expect((error as DOMException).name).toBe('AbortError');
+  });
+
+  it('does not start pdf.js for an already aborted signal', async () => {
+    const fakeGetDocument = vi.fn();
+    const error: unknown = await extractTextWith(
+      fakeGetDocument as unknown as typeof getDocument,
+      new Uint8Array(),
+      AbortSignal.abort(),
+    ).catch((e: unknown) => e);
+    expect((error as DOMException).name).toBe('AbortError');
+    expect(fakeGetDocument).not.toHaveBeenCalled();
   });
 
   it.skipIf(!existsSync(FIXTURE))('extracts the 12-page test contract', async () => {

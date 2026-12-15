@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { sampleResult } from '../test/sampleResult';
 import {
   HISTORY_KEY,
@@ -33,6 +33,9 @@ const entry = (fileName = 'umowa.pdf'): NewHistoryEntry => ({
 });
 
 describe('history', () => {
+  // The memory-only id set is module state; start each test without it.
+  beforeEach(() => void clearHistory(null));
+
   it('returns an empty list when nothing is stored or storage is unavailable', () => {
     expect(loadHistory(memoryStore())).toEqual([]);
     expect(loadHistory(null)).toEqual([]);
@@ -121,6 +124,53 @@ describe('history', () => {
     const shown = addToHistory(big, [], tight);
     expect(shown.map((e) => e.fileName)).toEqual(['duzy.pdf', 'stary.pdf']);
     expect(store.data.get(HISTORY_KEY)).toBe(stored);
+  });
+
+  it('keeps the session list when storage is readable but every write fails', () => {
+    const full = {
+      ...memoryStore(),
+      setItem: () => {
+        throw new DOMException('full', 'QuotaExceededError');
+      },
+    };
+    let list = addToHistory(entry('a.pdf'), [], full);
+    list = addToHistory(entry('b.pdf'), list, full);
+    expect(list.map((e) => e.fileName)).toEqual(['b.pdf', 'a.pdf']);
+    list = removeFromHistory(list[0]?.id ?? '', list, full);
+    expect(list.map((e) => e.fileName)).toEqual(['a.pdf']);
+  });
+
+  it('merges memory-only entries with stored ones newest first', () => {
+    const store = memoryStore();
+    addToHistory({ ...entry('old.pdf'), analyzedAt: new Date('2026-12-14T10:00:00Z') }, [], store);
+    const full = {
+      ...store,
+      setItem: () => {
+        throw new DOMException('full', 'QuotaExceededError');
+      },
+    };
+    let list = loadHistory(store);
+    list = addToHistory(
+      { ...entry('a.pdf'), analyzedAt: new Date('2026-12-15T10:00:00Z') },
+      list,
+      full,
+    );
+    list = addToHistory(
+      { ...entry('b.pdf'), analyzedAt: new Date('2026-12-15T11:00:00Z') },
+      list,
+      full,
+    );
+    expect(list.map((e) => e.fileName)).toEqual(['b.pdf', 'a.pdf', 'old.pdf']);
+  });
+
+  it('does not bring back entries another tab deleted', () => {
+    const store = memoryStore();
+    for (const name of ['x.pdf', 'y.pdf', 'z.pdf']) addToHistory(entry(name), [], store);
+    const shownInB = loadHistory(store);
+    clearHistory(store); // tab A
+    const z = shownInB.find((e) => e.fileName === 'z.pdf');
+    expect(removeFromHistory(z?.id ?? '', shownInB, store)).toEqual([]);
+    expect(loadHistory(store)).toEqual([]);
   });
 
   it('never throws when storage itself fails', () => {

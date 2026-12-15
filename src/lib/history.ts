@@ -82,11 +82,11 @@ export function loadHistory(store: Store | null = defaultStore()): HistoryEntry[
 
 /**
  * Writes the list, dropping the oldest entries while the browser reports the
- * quota is exceeded. Returns the list the UI should show: what was stored, or
- * the full list kept in memory when nothing could be written.
+ * quota is exceeded. Returns what was stored, or null when nothing could be
+ * written (the caller then keeps its list in memory for this session).
  */
-function save(entries: HistoryEntry[], store: Store | null): HistoryEntry[] {
-  if (!store) return entries;
+function save(entries: HistoryEntry[], store: Store | null): HistoryEntry[] | null {
+  if (!store) return null;
   if (entries.length === 0) {
     try {
       store.removeItem(HISTORY_KEY);
@@ -104,8 +104,44 @@ function save(entries: HistoryEntry[], store: Store | null): HistoryEntry[] {
     }
   }
   // Not even the newest entry fits. The older stored entries are left alone
-  // (they still fit) and the new list lives only in memory for this session.
-  return entries;
+  // (they still fit).
+  return null;
+}
+
+// Ids of entries shown this session that no write managed to store. Only
+// these are merged back from the on-screen list: any other entry missing from
+// storage was deleted (possibly in another tab) and must stay deleted.
+const memoryOnly = new Set<string>();
+
+const newestFirst = (a: HistoryEntry, b: HistoryEntry) =>
+  a.analyzedAt < b.analyzedAt ? 1 : a.analyzedAt > b.analyzedAt ? -1 : 0;
+
+/** Stored entries plus the memory-only ones on screen, newest first. */
+function withSessionEntries(
+  stored: HistoryEntry[] | null,
+  current: HistoryEntry[],
+): HistoryEntry[] {
+  if (!stored) return current;
+  const ids = new Set(stored.map((e) => e.id));
+  const extra = current.filter((e) => memoryOnly.has(e.id) && !ids.has(e.id));
+  return [...stored, ...extra].sort(newestFirst);
+}
+
+/** Saves `list`; if nothing could be written, remembers what is only in memory. */
+function persist(
+  list: HistoryEntry[],
+  stored: HistoryEntry[] | null,
+  store: Store | null,
+): HistoryEntry[] {
+  const saved = save(list, store);
+  if (saved) {
+    memoryOnly.clear();
+    return saved;
+  }
+  // The write failed, so storage still holds `stored`.
+  const storedIds = new Set((stored ?? []).map((e) => e.id));
+  for (const e of list) if (!storedIds.has(e.id)) memoryOnly.add(e.id);
+  return list;
 }
 
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -113,7 +149,8 @@ const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).sli
 /**
  * Adds an entry at the top (newest first) and keeps at most MAX_HISTORY.
  * `current` is the list on screen; it is the base when storage is unavailable,
- * so the session still builds up a history.
+ * and its memory-only entries are kept when writes fail, so the session still
+ * builds up a history.
  */
 export function addToHistory(
   entry: NewHistoryEntry,
@@ -122,8 +159,12 @@ export function addToHistory(
 ): HistoryEntry[] {
   const { analyzedAt = new Date(), ...rest } = entry;
   const created: HistoryEntry = { ...rest, id: newId(), analyzedAt: analyzedAt.toISOString() };
-  const base = readStored(store) ?? current;
-  return save([created, ...base].slice(0, MAX_HISTORY), store);
+  const stored = readStored(store);
+  // Stable sort: with equal timestamps the new entry stays on top.
+  const list = [created, ...withSessionEntries(stored, current)]
+    .sort(newestFirst)
+    .slice(0, MAX_HISTORY);
+  return persist(list, stored, store);
 }
 
 export function removeFromHistory(
@@ -131,14 +172,13 @@ export function removeFromHistory(
   current: HistoryEntry[] = [],
   store: Store | null = defaultStore(),
 ): HistoryEntry[] {
-  const base = readStored(store) ?? current;
-  return save(
-    base.filter((e) => e.id !== id),
-    store,
-  );
+  const stored = readStored(store);
+  const list = withSessionEntries(stored, current).filter((e) => e.id !== id);
+  return persist(list, stored, store);
 }
 
 export function clearHistory(store: Store | null = defaultStore()): HistoryEntry[] {
+  memoryOnly.clear();
   try {
     store?.removeItem(HISTORY_KEY);
   } catch {
