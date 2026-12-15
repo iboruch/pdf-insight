@@ -123,6 +123,20 @@ describe('history', () => {
     expect(store.data.get(HISTORY_KEY)).toBe(stored);
   });
 
+  it('keeps the session list when storage is readable but every write fails', () => {
+    const full = {
+      ...memoryStore(),
+      setItem: () => {
+        throw new DOMException('full', 'QuotaExceededError');
+      },
+    };
+    let list = addToHistory(entry('a.pdf'), [], full);
+    list = addToHistory(entry('b.pdf'), list, full);
+    expect(list.map((e) => e.fileName)).toEqual(['b.pdf', 'a.pdf']);
+    list = removeFromHistory(list[0]?.id ?? '', list, full);
+    expect(list.map((e) => e.fileName)).toEqual(['a.pdf']);
+  });
+
   it('never throws when storage itself fails', () => {
     const broken = {
       getItem: () => {

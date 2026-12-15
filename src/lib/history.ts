@@ -82,11 +82,11 @@ export function loadHistory(store: Store | null = defaultStore()): HistoryEntry[
 
 /**
  * Writes the list, dropping the oldest entries while the browser reports the
- * quota is exceeded. Returns the list the UI should show: what was stored, or
- * the full list kept in memory when nothing could be written.
+ * quota is exceeded. Returns what was stored, or null when nothing could be
+ * written (the caller then keeps its list in memory for this session).
  */
-function save(entries: HistoryEntry[], store: Store | null): HistoryEntry[] {
-  if (!store) return entries;
+function save(entries: HistoryEntry[], store: Store | null): HistoryEntry[] | null {
+  if (!store) return null;
   if (entries.length === 0) {
     try {
       store.removeItem(HISTORY_KEY);
@@ -104,16 +104,30 @@ function save(entries: HistoryEntry[], store: Store | null): HistoryEntry[] {
     }
   }
   // Not even the newest entry fits. The older stored entries are left alone
-  // (they still fit) and the new list lives only in memory for this session.
-  return entries;
+  // (they still fit).
+  return null;
+}
+
+/**
+ * Stored entries plus those on screen that storage lacks: results kept only in
+ * memory because a write failed. Rebuilding from storage alone would silently
+ * drop them from the list.
+ */
+function withSessionEntries(
+  stored: HistoryEntry[] | null,
+  current: HistoryEntry[],
+): HistoryEntry[] {
+  if (!stored) return current;
+  const ids = new Set(stored.map((e) => e.id));
+  return [...stored, ...current.filter((e) => !ids.has(e.id))];
 }
 
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 /**
  * Adds an entry at the top (newest first) and keeps at most MAX_HISTORY.
- * `current` is the list on screen; it is the base when storage is unavailable,
- * so the session still builds up a history.
+ * `current` is the list on screen; it is the base when storage is unavailable
+ * and is kept when a write fails, so the session still builds up a history.
  */
 export function addToHistory(
   entry: NewHistoryEntry,
@@ -122,8 +136,11 @@ export function addToHistory(
 ): HistoryEntry[] {
   const { analyzedAt = new Date(), ...rest } = entry;
   const created: HistoryEntry = { ...rest, id: newId(), analyzedAt: analyzedAt.toISOString() };
-  const base = readStored(store) ?? current;
-  return save([created, ...base].slice(0, MAX_HISTORY), store);
+  const stored = readStored(store);
+  return (
+    save([created, ...(stored ?? current)].slice(0, MAX_HISTORY), store) ??
+    [created, ...withSessionEntries(stored, current)].slice(0, MAX_HISTORY)
+  );
 }
 
 export function removeFromHistory(
@@ -131,11 +148,10 @@ export function removeFromHistory(
   current: HistoryEntry[] = [],
   store: Store | null = defaultStore(),
 ): HistoryEntry[] {
-  const base = readStored(store) ?? current;
-  return save(
-    base.filter((e) => e.id !== id),
-    store,
-  );
+  // Merged even when writes work: removing the last stored entry succeeds via
+  // removeItem, which must not also wipe the entries that live only in memory.
+  const list = withSessionEntries(readStored(store), current).filter((e) => e.id !== id);
+  return save(list, store) ?? list;
 }
 
 export function clearHistory(store: Store | null = defaultStore()): HistoryEntry[] {
