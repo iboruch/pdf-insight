@@ -10,7 +10,7 @@ Mirror of the Jira project **PDFI**. Each ticket was implemented by the builder 
 | PDFI-4 | AI analysis client, Zod schema, chunking | [#4](https://github.com/iboruch/pdf-insight/pull/4) | Done |
 | PDFI-5 | Results UI, JSON export, history | [#6](https://github.com/iboruch/pdf-insight/pull/6), [#7](https://github.com/iboruch/pdf-insight/pull/7) | Done |
 | PDFI-6 | Documentation: README, AI_LOG, tickets | [#8](https://github.com/iboruch/pdf-insight/pull/8) | Done |
-| PDFI-7 | Polish before submission | [#9](https://github.com/iboruch/pdf-insight/pull/9) | In review |
+| PDFI-7 | Polish before submission | [#9](https://github.com/iboruch/pdf-insight/pull/9) | Done |
 
 ## PDFI-1: Frontend scaffold + CI
 
@@ -74,6 +74,6 @@ Chunking (F-08) and history (F-09), originally planned here, were delivered in P
 
 - Cancel during text extraction too: aborts the pdf.js loading task; the run-id guard drops anything that still arrives.
 - Chunking prefers the start of a page (`[Strona N]` marker) over paragraph breaks; the old form-feed boundary never matched.
-- History keeps results added this session when storage is readable but every write fails (quota).
+- History keeps results added this session when storage is readable but every write fails (quota), newest first, without reviving entries deleted in another tab.
 - Worker: 404 for the allowed origin carries CORS headers, so the app can read the JSON error; a foreign origin gets 403 on any path.
 - GitHub Actions moved to the Node 24 majors (checkout v7, setup-node v7, upload-pages-artifact v5, deploy-pages v5).

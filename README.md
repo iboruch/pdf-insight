@@ -179,7 +179,7 @@ docs/           BRIEF.md (task spec), tickets.md (Jira mirror), screenshot.jpg
 
 ## Testing
 
-**223 tests**, all passing: 155 in the frontend (plus 1 skipped) and 68 in the Worker (Vitest).
+**225 tests**, all passing: 157 in the frontend (plus 1 skipped) and 68 in the Worker (Vitest).
 
 - **Frontend (`npm test`, 9 files):**
   - Schema validation per brief §04: the §04 example is accepted verbatim; wrong enums, non-ISO dates (incl. `2026-02-30`), non-ISO currencies and missing fields are rejected.
