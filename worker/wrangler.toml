@@ -10,7 +10,7 @@ workers_dev = true
 ALLOWED_ORIGINS = "https://iboruch.github.io"
 # 2.5 Flash is closed to new API users (404). 3.1 Flash-Lite answered the 12-page test contract in ~11 s.
 GEMINI_MODEL = "gemini-3.1-flash-lite"
-# Tried once when the primary answers 5xx or 404 (not after a timeout, not on 429/400).
+# Gets the third and last call when the primary failed with 5xx, 404, a timeout or unreadable JSON.
 GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 # Constrained JSON output (responseJsonSchema). Set to "false" to switch it off without a code change.
 GEMINI_USE_SCHEMA = "true"

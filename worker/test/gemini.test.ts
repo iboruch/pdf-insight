@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../src/env';
-import { generationConfig, thinkingConfig } from '../src/gemini';
+import {
+  ATTEMPT_TIMEOUT_MS,
+  MAX_UPSTREAM_CALLS,
+  TOTAL_BUDGET_MS,
+  generateJson,
+  generationConfig,
+  thinkingConfig,
+} from '../src/gemini';
+import type { HttpError } from '../src/http';
 import worker from '../src/index';
 import { ANALYZE_SYSTEM_INSTRUCTION, MERGE_SYSTEM_INSTRUCTION } from '../src/prompt';
 import { DOCUMENT_TYPES, RESPONSE_JSON_SCHEMA } from '../src/responseSchema';
@@ -45,18 +53,27 @@ function ok(): Response {
   );
 }
 
+function modelText(text: string): Response {
+  return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
 function status(code: number): Response {
   return new Response(JSON.stringify({ error: { code, message: 'upstream detail' } }), {
     status: code,
   });
 }
 
-// Answers each call with the next scripted response; 'hang' never resolves until aborted.
-function script(...steps: (Response | 'hang')[]): ReturnType<typeof vi.fn> {
+// Answers each call with the next scripted response; 'hang' never resolves until aborted and
+// 'reject' fails like a dropped connection.
+function script(...steps: (Response | 'hang' | 'reject')[]): ReturnType<typeof vi.fn> {
   const queue = [...steps];
   const mock = vi.fn((_url: string, init: RequestInit) => {
     const step = queue.shift();
     if (step === undefined) return Promise.reject(new Error('unexpected extra call'));
+    if (step === 'reject') return Promise.reject(new TypeError('network connection lost'));
     if (step === 'hang') {
       return new Promise<Response>((_resolve, reject) => {
         init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
@@ -64,6 +81,25 @@ function script(...steps: (Response | 'hang')[]): ReturnType<typeof vi.fn> {
     }
     return Promise.resolve(step);
   });
+  vi.stubGlobal('fetch', mock);
+  return mock;
+}
+
+// Like script(), but each response arrives after a delay (fake timers) and honours the abort.
+function delayedFetch(...steps: ([Response, number] | 'hang')[]): ReturnType<typeof vi.fn> {
+  const queue = [...steps];
+  const mock = vi.fn(
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const step = queue.shift();
+        if (step === undefined) return reject(new Error('unexpected extra call'));
+        const t = step === 'hang' ? undefined : setTimeout(() => resolve(step[0]), step[1]);
+        init.signal?.addEventListener('abort', () => {
+          if (t !== undefined) clearTimeout(t);
+          reject(new Error('aborted'));
+        });
+      }),
+  );
   vi.stubGlobal('fetch', mock);
   return mock;
 }
@@ -186,93 +222,208 @@ describe('response schema', () => {
   });
 });
 
-describe('fallback model', () => {
-  it.each([503, 500, 404])('falls back once when the primary answers %i', async (code) => {
+describe('retry plan', () => {
+  it.each([503, 500, 404])('retries the primary once when it answers %i', async (code) => {
     const mock = script(status(code), ok());
     const res = await worker.fetch(post(), env());
     expect(res.status).toBe(200);
-    expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, FALLBACK]);
+    expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, PRIMARY]);
+    expect(res.headers.get('X-Gemini-Model')).toBe(PRIMARY);
+    expect(res.headers.get('X-Gemini-Schema')).toBe('on');
+  });
+
+  it('gives the third call to the fallback after two primary failures', async () => {
+    const mock = script(status(500), status(503), ok());
+    const res = await worker.fetch(post(), env());
+    expect(res.status).toBe(200);
+    expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, PRIMARY, FALLBACK]);
     expect(res.headers.get('X-Gemini-Model')).toBe(FALLBACK);
     expect(JSON.stringify(await res.json())).not.toContain('upstream detail');
   });
 
   it('gives the fallback its own thinking config', async () => {
-    const mock = script(status(503), ok());
+    const mock = script(status(503), status(503), ok());
     await worker.fetch(post(), env({ GEMINI_MODEL: 'gemini-2.5-flash' }));
     const calls = sent(mock);
-    expect(calls[0]?.generationConfig['thinkingConfig']).toEqual({ thinkingBudget: 0 });
-    expect(calls[1]?.generationConfig['thinkingConfig']).toEqual({ thinkingLevel: 'minimal' });
+    expect(calls[1]?.generationConfig['thinkingConfig']).toEqual({ thinkingBudget: 0 });
+    expect(calls[2]?.generationConfig['thinkingConfig']).toEqual({ thinkingLevel: 'minimal' });
   });
 
-  it('returns 502 when the fallback is unavailable too, without a third call', async () => {
-    const mock = script(status(503), status(503));
+  it('returns 502 after three failures and never makes a fourth call', async () => {
+    const mock = script(status(503), status(503), status(503), ok());
     const res = await worker.fetch(post(), env());
     expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('upstream_error');
+    expect(mock).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries a network error like a 5xx', async () => {
+    const mock = script('reject', ok());
+    const res = await worker.fetch(post(), env());
+    expect(res.status).toBe(200);
     expect(mock).toHaveBeenCalledTimes(2);
   });
 
-  it('does not fall back on 429', async () => {
-    const mock = script(status(429));
+  it.each([1, 2])('returns 429 without another call when call %i is rate-limited', async (n) => {
+    const steps = [...Array.from({ length: n - 1 }, () => status(503)), status(429), ok()];
+    const mock = script(...steps);
     expect((await worker.fetch(post(), env())).status).toBe(429);
+    expect(mock).toHaveBeenCalledTimes(n);
+  });
+
+  it('does not retry another 4xx', async () => {
+    const mock = script(status(403), ok());
+    expect((await worker.fetch(post(), env())).status).toBe(502);
     expect(mock).toHaveBeenCalledTimes(1);
   });
 
-  it('does not fall back without a configured fallback model', async () => {
-    const mock = script(status(503));
-    expect((await worker.fetch(post(), env({ GEMINI_FALLBACK_MODEL: '' }))).status).toBe(502);
-    expect(mock).toHaveBeenCalledTimes(1);
+  it('retries the primary three times without a configured fallback', async () => {
+    const mock = script(status(503), status(503), ok());
+    const res = await worker.fetch(post(), env({ GEMINI_FALLBACK_MODEL: '' }));
+    expect(res.status).toBe(200);
+    expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, PRIMARY, PRIMARY]);
   });
 
-  it('drops the schema and still falls back when both problems occur', async () => {
+  it('counts the schema retry: 400 then 503 sends the last call to the fallback', async () => {
     const mock = script(status(400), status(503), ok());
     const res = await worker.fetch(post(), env());
     expect(res.status).toBe(200);
     const calls = sent(mock);
     expect(calls.map((c) => c.model)).toEqual([PRIMARY, PRIMARY, FALLBACK]);
     expect(calls[2]?.generationConfig).not.toHaveProperty('responseJsonSchema');
+    expect(res.headers.get('X-Gemini-Schema')).toBe('off');
   });
 
-  it('returns 504 and does not fall back when the primary times out after 40 s', async () => {
+  it('keeps the schema retry on the same model: 503 then 400', async () => {
+    const mock = script(status(503), status(400), ok());
+    const res = await worker.fetch(post(), env());
+    expect(res.status).toBe(200);
+    const calls = sent(mock);
+    expect(calls.map((c) => c.model)).toEqual([PRIMARY, PRIMARY, PRIMARY]);
+    expect(calls[1]?.generationConfig).toHaveProperty('responseJsonSchema');
+    expect(calls[2]?.generationConfig).not.toHaveProperty('responseJsonSchema');
+  });
+
+  it('stops at three calls when the schema retry used one of them', async () => {
+    const mock = script(status(400), status(503), status(503), ok());
+    expect((await worker.fetch(post(), env())).status).toBe(502);
+    expect(mock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['truncated JSON', '{"document": {"title": "U'],
+    ['prose', 'Oto podsumowanie umowy.'],
+    ['a JSON array', '[1,2,3]'],
+    ['empty text', ''],
+  ])('retries when the model returns %s', async (_label, text) => {
+    const mock = script(modelText(text), ok());
+    const res = await worker.fetch(post(), env());
+    expect(res.status).toBe(200);
+    expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, PRIMARY]);
+  });
+
+  it('returns 502 bad_model_output when every call returns garbage', async () => {
+    const mock = script(modelText('{'), modelText('{'), modelText('{'), ok());
+    const res = await worker.fetch(post(), env());
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('bad_model_output');
+    expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, PRIMARY, FALLBACK]);
+  });
+
+  it('retries the primary after a 25 s timeout', async () => {
     vi.useFakeTimers();
     const mock = script('hang', ok());
     const pending = worker.fetch(post(), env());
-    await vi.advanceTimersByTimeAsync(39_000);
+    await vi.advanceTimersByTimeAsync(ATTEMPT_TIMEOUT_MS - 100);
     expect(mock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(200);
     const res = await pending;
-    expect(res.status).toBe(504);
-    expect(mock).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(200);
+    expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, PRIMARY]);
   });
 
-  it('caps the fallback attempt so the whole call ends within 80 s', async () => {
+  it('falls back after two timeouts', async () => {
     vi.useFakeTimers();
-    // 400 after 30 s, 503 after another 30 s: the fallback has only 20 s of budget left.
-    const delayed = (res: Response, ms: number) => (_url: string, init: RequestInit) =>
-      new Promise<Response>((resolve, reject) => {
-        const t = setTimeout(() => resolve(res), ms);
-        init.signal?.addEventListener('abort', () => {
-          clearTimeout(t);
-          reject(new Error('aborted'));
-        });
-      });
-    const steps = [
-      delayed(status(400), 30_000),
-      delayed(status(503), 30_000),
-      delayed(ok(), 60_000),
-    ];
-    const mock = vi.fn((url: string, init: RequestInit) => {
-      const step = steps.shift();
-      return step ? step(url, init) : Promise.reject(new Error('unexpected extra call'));
-    });
-    vi.stubGlobal('fetch', mock);
+    const mock = script('hang', 'hang', ok());
+    const pending = worker.fetch(post(), env());
+    await vi.advanceTimersByTimeAsync(2 * ATTEMPT_TIMEOUT_MS + 100);
+    const res = await pending;
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Gemini-Model')).toBe(FALLBACK);
+    expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, PRIMARY, FALLBACK]);
+  });
 
+  it('returns 504 at 75 s when all three calls hang', async () => {
+    vi.useFakeTimers();
+    const mock = script('hang', 'hang', 'hang');
     let res: Response | undefined;
     void worker.fetch(post(), env()).then((r) => (res = r));
-    await vi.advanceTimersByTimeAsync(79_900);
+    await vi.advanceTimersByTimeAsync(TOTAL_BUDGET_MS - 100);
     expect(res).toBeUndefined();
     await vi.advanceTimersByTimeAsync(200);
     expect(res?.status).toBe(504);
     expect(mock).toHaveBeenCalledTimes(3);
+  });
+
+  it('answers 502, not 504, when the last failure was a 5xx after earlier timeouts', async () => {
+    vi.useFakeTimers();
+    script('hang', 'hang', status(503));
+    const pending = worker.fetch(post(), env());
+    await vi.advanceTimersByTimeAsync(2 * ATTEMPT_TIMEOUT_MS + 100);
+    expect((await pending).status).toBe(502);
+  });
+
+  it('gives the last call all the remaining budget, beyond 25 s', async () => {
+    vi.useFakeTimers();
+    // 24 s + 24 s leave 27 s; a fallback answering after 26 s must still be accepted.
+    const mock = delayedFetch([status(503), 24_000], [status(503), 24_000], [ok(), 26_000]);
+    let res: Response | undefined;
+    void worker.fetch(post(), env()).then((r) => (res = r));
+    await vi.advanceTimersByTimeAsync(74_100);
+    expect(res?.status).toBe(200);
+    expect(res?.headers.get('X-Gemini-Model')).toBe(FALLBACK);
+    expect(mock).toHaveBeenCalledTimes(3);
+  });
+
+  it('cuts the last call off when the 75 s budget runs out', async () => {
+    vi.useFakeTimers();
+    const mock = delayedFetch([status(400), 24_000], [status(503), 24_000], [ok(), 30_000]);
+    let res: Response | undefined;
+    void worker.fetch(post(), env()).then((r) => (res = r));
+    await vi.advanceTimersByTimeAsync(TOTAL_BUDGET_MS - 100);
+    expect(res).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(res?.status).toBe(504);
+    expect(mock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['504 after a timeout', 'hang' as const, 504],
+    ['502 after a 5xx', 'late503' as const, 502],
+  ])('skips an attempt with under 5 s left and answers %s', async (_label, second, expected) => {
+    vi.useFakeTimers();
+    // A 40 s per-attempt cap leaves 35 s for the second call and nothing for a third.
+    const mock =
+      second === 'hang'
+        ? delayedFetch([status(503), 40_000 - 1], 'hang')
+        : delayedFetch([status(503), 40_000 - 1], [status(503), 34_000]);
+    let error: unknown;
+    void generateJson({
+      apiKey: 'k',
+      model: PRIMARY,
+      fallbackModel: FALLBACK,
+      systemInstruction: 's',
+      prompt: 'p',
+      attemptTimeoutMs: 40_000,
+    }).catch((e: unknown) => (error = e));
+    await vi.advanceTimersByTimeAsync(TOTAL_BUDGET_MS + 100);
+    expect((error as HttpError).status).toBe(expected);
+    expect(mock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the budget under the 90 s client timeout', () => {
+    expect(TOTAL_BUDGET_MS).toBeLessThan(90_000);
+    expect(MAX_UPSTREAM_CALLS * ATTEMPT_TIMEOUT_MS).toBeLessThanOrEqual(TOTAL_BUDGET_MS);
   });
 });
 
