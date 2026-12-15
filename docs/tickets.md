@@ -11,6 +11,7 @@ Mirror of the Jira project **PDFI**. Each ticket was implemented by the builder 
 | PDFI-5 | Results UI, JSON export, history | [#6](https://github.com/iboruch/pdf-insight/pull/6), [#7](https://github.com/iboruch/pdf-insight/pull/7) | Done |
 | PDFI-6 | Documentation: README, AI_LOG, tickets | [#8](https://github.com/iboruch/pdf-insight/pull/8) | Done |
 | PDFI-7 | Polish before submission | [#9](https://github.com/iboruch/pdf-insight/pull/9) | Done |
+| PDFI-8 | Worker resilience: retry the primary before the fallback | [#10](https://github.com/iboruch/pdf-insight/pull/10) | Done |
 
 ## PDFI-1: Frontend scaffold + CI
 
@@ -32,7 +33,7 @@ PR [#2](https://github.com/iboruch/pdf-insight/pull/2). Review: MERGE (low findi
 
 PR [#1](https://github.com/iboruch/pdf-insight/pull/1). Review: FIX (file name outside the fence, injection guard untested, Worker not linted, localhost in production CORS, plus lows), then MERGE after a delta re-review.
 
-Follow-up PR [#5](https://github.com/iboruch/pdf-insight/pull/5) after the first live test: `gemini-2.5-flash` returned 404 for new keys, so the default became `gemini-3.1-flash-lite` with fallback `gemini-3.5-flash-lite`, `responseJsonSchema`, thinking config per model family, a 40 s per-attempt / 80 s total time budget, and a richer extraction prompt. Review: MERGE.
+Follow-up PR [#5](https://github.com/iboruch/pdf-insight/pull/5) after the first live test: `gemini-2.5-flash` returned 404 for new keys, so the default became `gemini-3.1-flash-lite` with fallback `gemini-3.5-flash-lite`, `responseJsonSchema`, thinking config per model family, a 40 s per-attempt / 80 s total time budget (25-50 s by prompt size / 75 s since PDFI-8), and a richer extraction prompt. Review: MERGE.
 
 ## PDFI-3: Upload, validation and PDF text extraction
 
@@ -77,3 +78,14 @@ Chunking (F-08) and history (F-09), originally planned here, were delivered in P
 - History keeps results added this session when storage is readable but every write fails (quota), newest first, without reviving entries deleted in another tab.
 - Worker: 404 for the allowed origin carries CORS headers, so the app can read the JSON error; a foreign origin gets 403 on any path.
 - GitHub Actions moved to the Node 24 majors (checkout v7, setup-node v7, upload-pages-artifact v5, deploy-pages v5).
+
+## PDFI-8: Worker resilience
+
+- A repeated live measurement (11 runs, 12-page contract) gave ~80% first-try success: one 502 (primary 5xx, then the fallback failed too) and one 504 (the primary hung until the 40 s timeout, with no fallback after a timeout).
+- New plan in `generateJson`: primary, primary again on a 5xx, 404, timeout or network error, then the fallback with the remaining budget. At most 3 upstream calls (the schema retry included) and 75 s in total, below the client's 90 s.
+- Per-attempt timeout scales with the prompt: 25 s + 20 s per 100 000 chars, capped at 50 s (~49 s for a full 120k-char chunk).
+- Unreadable model JSON is returned at once as `bad_model_output`; the brief's single bad-answer retry stays in the browser.
+- 429 is still returned at once; a 400 with the schema on is still retried once without it on the same model (so after 503 + 400 the third call stays on the primary).
+- Worker tests for the plan, the 3-call cap, the budget cap, the size-based timeout, 429 without retry and bad JSON without retry.
+
+PR [#10](https://github.com/iboruch/pdf-insight/pull/10). Review: FIX (one-retry rule, size-aware timeout, call-count docs) → fixed.

@@ -416,7 +416,7 @@ describe('analyze', () => {
       ),
     );
     const pending = worker.fetch(post(analyzeBody), makeEnv());
-    await vi.advanceTimersByTimeAsync(46_000);
+    await vi.advanceTimersByTimeAsync(76_000);
     const res = await pending;
     vi.useRealTimers();
     expect(res.status).toBe(504);
@@ -437,7 +437,7 @@ describe('analyze', () => {
       }),
     );
     const pending = worker.fetch(post(analyzeBody), makeEnv());
-    await vi.advanceTimersByTimeAsync(46_000);
+    await vi.advanceTimersByTimeAsync(76_000);
     const res = await pending;
     vi.useRealTimers();
     expect(res.status).toBe(504);
