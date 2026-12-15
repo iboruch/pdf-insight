@@ -58,6 +58,12 @@ a {
   border-radius: 0.375rem;
 }
 
+/* Headings receive focus only programmatically (to announce new content); a ring
+   around them would look like an interactive control. */
+[tabindex='-1']:focus {
+  box-shadow: none;
+}
+
 /* Hidden visually but still announced by screen readers. */
 .visually-hidden {
   position: absolute;
@@ -517,6 +523,9 @@ a {
   color: #e5e7eb;
   font-size: 0.8125rem;
   line-height: 1.5;
+  /* Wrap long strings so phones need no sideways scrolling to read the JSON. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- History ---------- */
