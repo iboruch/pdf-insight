@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { forwardRef, useId, useImperativeHandle, useRef, useState, type DragEvent } from 'react';
 
 type FileDropzoneProps = {
   onFileSelected: (file: File) => void;
@@ -6,25 +6,31 @@ type FileDropzoneProps = {
   error?: string | null;
 };
 
-export function FileDropzone({ onFileSelected, disabled = false, error }: FileDropzoneProps) {
-  const inputId = useId();
+export type FileDropzoneHandle = {
+  /** Opens the system file dialog (ignored while disabled). */
+  open: () => void;
+  focus: () => void;
+};
+
+export const FileDropzone = forwardRef<FileDropzoneHandle, FileDropzoneProps>(function FileDropzone(
+  { onFileSelected, disabled = false, error },
+  ref,
+) {
   const hintId = useId();
   const errorId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const [isDragging, setIsDragging] = useState(false);
+
+  const open = () => {
+    if (!disabled) inputRef.current?.click();
+  };
+
+  useImperativeHandle(ref, () => ({ open, focus: () => buttonRef.current?.focus() }));
 
   const pick = (files: FileList | null) => {
     const file = files?.[0];
     if (file && !disabled) onFileSelected(file);
-  };
-
-  // Browsers disagree on whether Enter opens a file input; handling both keys
-  // ourselves gives the same behaviour everywhere.
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      inputRef.current?.click();
-    }
   };
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -63,25 +69,34 @@ export function FileDropzone({ onFileSelected, disabled = false, error }: FileDr
     >
       <p className="dropzone__title">Przeciągnij i upuść plik PDF tutaj</p>
       <p className="dropzone__or">lub</p>
+      {/* A native button gets Enter/Space activation from the browser exactly once,
+            and aria-disabled (not disabled) keeps it focusable while a file is processed,
+            so keyboard users do not lose their place. */}
+      <button
+        ref={buttonRef}
+        type="button"
+        className="button"
+        aria-disabled={disabled || undefined}
+        aria-describedby={error ? `${hintId} ${errorId}` : hintId}
+        onClick={open}
+      >
+        Wybierz plik
+      </button>
+      {/* The real input is out of the tab order; the button above stands in for it. */}
       <input
         ref={inputRef}
-        id={inputId}
         className="visually-hidden"
         type="file"
         accept="application/pdf,.pdf"
-        disabled={disabled}
-        aria-describedby={error ? `${hintId} ${errorId}` : hintId}
-        aria-invalid={error ? true : undefined}
-        onKeyDown={handleKeyDown}
+        tabIndex={-1}
+        aria-hidden="true"
+        data-testid="file-input"
         onChange={(event) => {
           pick(event.target.files);
           // Clear so choosing the same file again (e.g. after an error) still fires change.
           event.target.value = '';
         }}
       />
-      <label htmlFor={inputId} className="button" aria-disabled={disabled || undefined}>
-        Wybierz plik
-      </label>
       <p id={hintId} className="dropzone__hint">
         PDF do 10 MB
       </p>
@@ -92,4 +107,4 @@ export function FileDropzone({ onFileSelected, disabled = false, error }: FileDr
       ) : null}
     </div>
   );
-}
+});
