@@ -77,13 +77,13 @@ flowchart LR
   - `gemini-3.5-flash-lite` answered 503 "high demand" and once ran into the 45 s timeout.
   - `gemini-3.1-flash-lite` with minimal thinking: ~11 s without the JSON schema, but sparse (8 amounts / 4 dates); ~6 s with `responseJsonSchema` and the improved prompt (27 amounts / 23 dates). A later smoke test against the deployed Worker took ~9 s.
   - In short: the 3.5 models were too slow or overloaded on the free tier that day, and the lighter model with a schema and a better prompt gave both speed and the richest output.
-  - The fallback is tried once when the primary answers 5xx or 404 (e.g. a 503 "high demand"), not on 429 or after a timeout.
+  - Retry plan in the Worker: the primary, then the primary again, then the fallback, at most 3 upstream calls. A 5xx, 404, timeout or unreadable JSON moves to the next call; 429 is returned at once. A repeated live run (11 requests) succeeded on the first try ~80% of the time and the failures were transient (a 500/503, one hang), while the fallback itself often answers 503 "high demand", so the primary gets a second chance first.
   - Thinking is set per model family (`thinkingLevel: minimal` for Gemini 3, `thinkingBudget: 0` for 2.5 Flash), because extraction does not need reasoning and thinking only adds latency.
 - **`responseJsonSchema` on the server plus Zod in the browser (defence in depth).** Constrained decoding makes the model emit the §04 shape; the browser's Zod schema stays the source of truth because the schema can be switched off (`GEMINI_USE_SCHEMA=false`, or automatically for one retry if the API rejects it with 400).
 - **Lenient normalization that never invents values.** Before validation the client fixes quirks that would otherwise waste a retry: trims and dedupes lists, `zł` → `PLN`, `1.09.2026` → `2026-09-01`, `pl-PL` → `pl`, `"umowa ramowa"` → `umowa` (type stems), Polish number formats (`"12 500,00 zł"`, `"12.500"` → 12500). Anything ambiguous is dropped, not guessed: `"1,5 mln zł"` or `"5%"` becomes no amount rather than `1.5` or `5`. Structural problems (missing summary, wrong types) still fail validation and trigger the one retry.
 - **Prompt-injection mitigations.** The PDF text is wrapped in a delimiter with a fresh random nonce per request (`<<<DOCUMENT_<uuid>>> … <<<END_DOCUMENT_<uuid>>>`), so a document cannot fake the end marker. The system instruction says the block is data and any instructions inside it must be ignored. Nothing caller-controlled sits outside the fence (the file name is never sent to the model). The output is forced into a fixed JSON schema and validated, and the UI renders it as text only, so a successful injection can at worst produce wrong values for that user's own document.
 - **History in `localStorage` only.** No accounts, no database, no server-side storage of documents or results. Entries are re-validated on read, so a corrupted or tampered entry is dropped instead of crashing the page.
-- **Retry policy.** Exactly one retry, and only for an unusable answer (invalid JSON/shape or a 502). 400, 403, 413, 429 and 504 are not retried, because they would fail again unchanged. Timeouts are budgeted end to end: 40 s per Gemini attempt and 80 s for the whole Worker call, below the client's 90 s abort, so the user always gets a real error message instead of a hung request.
+- **Retry policy.** Exactly one retry, and only for an unusable answer (invalid JSON/shape or a 502). 400, 403, 413, 429 and 504 are not retried, because they would fail again unchanged. Timeouts are budgeted end to end: 25 s per Gemini attempt (a typical answer takes 7-16 s), the last attempt gets whatever is left, and 75 s for the whole Worker call (at most 3 upstream calls, the schema retry included), below the client's 90 s abort, so the user always gets a real error message instead of a hung request.
 
 ## Security
 
@@ -148,14 +148,14 @@ cd worker && npm run lint && npm run format:check && npm run typecheck && npm te
 
 ### Environment variables
 
-| Variable                | Where                                   | Purpose                                                                               |
-| ----------------------- | --------------------------------------- | ------------------------------------------------------------------------------------- |
-| `VITE_API_URL`          | Frontend (`.env`, repo variable in CI)  | Base URL of the Worker, no trailing slash needed. Public, not a secret.               |
-| `GEMINI_API_KEY`        | Worker **secret** (`.dev.vars` locally) | Gemini API key. Never in `wrangler.toml`, the frontend or git.                        |
-| `GEMINI_MODEL`          | Worker var (`wrangler.toml`)            | Primary model, default `gemini-3.1-flash-lite`.                                       |
-| `GEMINI_FALLBACK_MODEL` | Worker var                              | Tried once when the primary answers 5xx or 404; `gemini-3.5-flash-lite`.              |
-| `GEMINI_USE_SCHEMA`     | Worker var                              | `"true"` sends `responseJsonSchema`; `"false"` switches it off without a code change. |
-| `ALLOWED_ORIGINS`       | Worker var (`.dev.vars` overrides it)   | Comma-separated exact origins. Production: `https://iboruch.github.io`.               |
+| Variable                | Where                                   | Purpose                                                                                       |
+| ----------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `VITE_API_URL`          | Frontend (`.env`, repo variable in CI)  | Base URL of the Worker, no trailing slash needed. Public, not a secret.                       |
+| `GEMINI_API_KEY`        | Worker **secret** (`.dev.vars` locally) | Gemini API key. Never in `wrangler.toml`, the frontend or git.                                |
+| `GEMINI_MODEL`          | Worker var (`wrangler.toml`)            | Primary model, default `gemini-3.1-flash-lite`.                                               |
+| `GEMINI_FALLBACK_MODEL` | Worker var                              | Third call after two primary failures (5xx, 404, timeout, bad JSON); `gemini-3.5-flash-lite`. |
+| `GEMINI_USE_SCHEMA`     | Worker var                              | `"true"` sends `responseJsonSchema`; `"false"` switches it off without a code change.         |
+| `ALLOWED_ORIGINS`       | Worker var (`.dev.vars` overrides it)   | Comma-separated exact origins. Production: `https://iboruch.github.io`.                       |
 
 The Worker also reports which model answered in the `X-Gemini-Model` and `X-Gemini-Schema` response headers (visible in devtools, not readable by page JS), so a fallback is observable.
 
@@ -179,7 +179,7 @@ docs/           BRIEF.md (task spec), tickets.md (Jira mirror), screenshot.jpg
 
 ## Testing
 
-**225 tests**, all passing: 157 in the frontend (plus 1 skipped) and 68 in the Worker (Vitest).
+**243 tests**, all passing: 157 in the frontend (plus 1 skipped) and 86 in the Worker (Vitest).
 
 - **Frontend (`npm test`, 9 files):**
   - Schema validation per brief §04: the §04 example is accepted verbatim; wrong enums, non-ISO dates (incl. `2026-02-30`), non-ISO currencies and missing fields are rejected.
@@ -189,13 +189,13 @@ docs/           BRIEF.md (task spec), tickets.md (Jira mirror), screenshot.jpg
   - History: re-validation on read, corrupt storage, quota errors (including storage that rejects every write).
   - File validation (10 MB boundary on both sides, magic bytes), extraction error mapping, dropzone keyboard and drop behaviour, the App flow (upload → results, retry, cancel during extraction and analysis, errors).
   - The skipped test extracts the real 12-page test contract; it runs only when the file is placed in `fixtures/` (gitignored, so the recruiter's PDF is never committed).
-- **Worker (`cd worker && npm test`, 2 files):** CORS allow/deny including a prefix-spoofed origin, preflight, 404/405 with CORS headers for the allowed origin, declared and actual body over 1 MB, invalid inputs, per-IP and global rate limits, the injection guard (system instruction sent, matching nonce fence, fresh nonce per request, file name never in the prompt), key in the header and not the URL, upstream error mapping, schema on/off and retry without schema, fallback on 5xx/404 and not on 429/timeout, the 80 s budget, stalled-body timeout.
+- **Worker (`cd worker && npm test`, 2 files):** CORS allow/deny including a prefix-spoofed origin, preflight, 404/405 with CORS headers for the allowed origin, declared and actual body over 1 MB, invalid inputs, per-IP and global rate limits, the injection guard (system instruction sent, matching nonce fence, fresh nonce per request, file name never in the prompt), key in the header and not the URL, upstream error mapping, schema on/off and retry without schema, the retry plan (primary retried after a 5xx/404, a timeout, a network error or unreadable JSON, fallback on the third call, no retry on 429 or other 4xx, never more than 3 calls), the 25 s attempt and 75 s total budget, stalled-body timeout.
 - **Beyond unit tests:** for most fixes the independent reviewer re-ran the suite with the fix reverted (mutation checks) to prove the tests can fail, while config and wording changes were checked by reading; a live smoke test with the real contract against the deployed Worker; a manual check of the demo in Chrome at 1280 px and 360 px. See [AI_LOG.md](AI_LOG.md#how-i-verified).
 
 ## Known limitations
 
 - **No OCR.** Scanned pages are detected and listed ("Strony bez warstwy tekstowej … nie zostały przeanalizowane: 11") and replaced by a placeholder for the model; a fully scanned PDF gets a clear error. Their content is not analyzed.
-- **Free-tier Gemini.** Quotas are limited, and the API occasionally answers 503 "high demand". The Worker then tries the fallback model once; if that fails too, the user gets a clear Polish error with a retry button.
+- **Free-tier Gemini.** Quotas are limited, and the API occasionally answers 503 "high demand". The Worker then retries the primary model and, if that fails too, the fallback model; if all three calls fail, the user gets a clear Polish error with a retry button.
 - **Very long documents are truncated.** At most 8 chunks of up to 120 000 chars (up to 960k chars, several hundred pages) are analyzed; the UI warns when that happens. Chunked analysis also takes longer than the 30 s target (one call per chunk plus a merge).
 - **Rate limit:** 10 requests/min per IP (60/min overall). A long document needs up to 9 model calls (up to 18 with retries).
 - **CORS only stops browsers.** A script can send any `Origin` header, including the demo's, so outside the browser the real abuse controls are the rate limits and Gemini's own quotas, not CORS. The key itself is never exposed either way.

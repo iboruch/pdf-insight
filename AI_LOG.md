@@ -22,7 +22,7 @@ Short excerpts, lightly condensed from what was actually given.
 
 > Build a self-contained Cloudflare Worker in `worker/` with one endpoint, `POST /analyze`. Contract: `{ mode: "analyze" | "merge", fileName (1..255), pages (int 1..2000), text (analyze, ≤300 000 chars) | partials (merge, 2..20) }` → `200 { result }`, errors `{ error: { code, message } }` with a Polish message. The Gemini key is a Worker secret only; send it in a header, never in a URL, never log anything. CORS: exact-match allowlist, production = `https://iboruch.github.io` only, everything else 403 before any work. Cap the body at 1 MB on the actual stream, not just Content-Length. Rate limit per IP. The system prompt lives in the Worker so the endpoint is not a general LLM proxy; the PDF text is data, never instructions. No retry in the Worker: the frontend owns validation and the single retry.
 >
-> _(Later changed in PR #5: the Worker gained a one-shot model fallback and a retry without the JSON schema if the API rejects it. Validation and the single bad-answer retry stay in the frontend.)_
+> _(Later changed in PR #5: the Worker gained a one-shot model fallback and a retry without the JSON schema if the API rejects it; PR #10 turned that into primary, primary again, fallback, at most 3 upstream calls in 75 s. Validation and the single bad-answer retry stay in the frontend.)_
 
 ### 2. PDFI-4 schema / normalization / retry brief
 
@@ -68,9 +68,11 @@ Smaller catches from the reviews, all fixed before merge: production CORS still 
 
 One more from a final code-reading pass before submission (PDFI-7): the chunker's strongest boundary was a form feed (`\f`), which could never match, because pages are joined with blank lines and `[Strona N]` markers. Long documents were therefore cut at the last paragraph break, sometimes mid-page; chunks now start at a page marker, and a test built from the real page-joining output proves it.
 
+And one from a repeated live measurement (PDFI-8): 11 runs of the 12-page contract against the deployed Worker gave 9 answers in 7-16 s, one 502 (the primary answered 5xx, then the fallback failed too) and one 504 (the primary hung until the 40 s timeout, and by design there was no fallback after a timeout). So only ~80% succeeded on the first try on the free tier, and the failures were transient. The Worker now retries the primary before the fallback: 25 s per attempt, the third call to the fallback with the remaining budget, at most 3 calls and 75 s in total, still below the client's 90 s abort.
+
 ## How I verified
 
-- **Unit tests:** 157 frontend (+1 skipped fixture test) + 68 Worker tests (Vitest), run locally before every PR and in GitHub Actions.
+- **Unit tests:** 157 frontend (+1 skipped fixture test) + 86 Worker tests (Vitest), run locally before every PR and in GitHub Actions.
 - **Reviewer mutation checks:** for most fixes, the reviewer reverted it in a separate worktree and confirmed a test failed; config and wording changes (e.g. the CORS allowlist, prompt prose) were checked by reading. Tests that survived a mutation were treated as findings (b, f); two low-risk survivors in PR #5 were accepted as known gaps.
 - **Live smoke test** against the deployed Worker with the real 12-page contract: HTTP 200 from `gemini-3.1-flash-lite` with the schema on, about 9 s, type `umowa`, language `pl`, 2 organizations, 9 people, 22 dates, dozens of amounts, and a summary that says page 11 could not be read.
 - **Manual demo check in Chrome** at 1280 px and 360 px: upload, progress, results, JSON download and copy, history, the scanned-page warning, and XSS probes (`<img onerror>` and `<script>` in model output render as text).
