@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../src/env';
 import {
   ATTEMPT_TIMEOUT_MS,
+  MAX_ATTEMPT_TIMEOUT_MS,
   MAX_UPSTREAM_CALLS,
   TOTAL_BUDGET_MS,
+  attemptTimeoutFor,
   generateJson,
   generationConfig,
   thinkingConfig,
@@ -315,19 +317,21 @@ describe('retry plan', () => {
     ['prose', 'Oto podsumowanie umowy.'],
     ['a JSON array', '[1,2,3]'],
     ['empty text', ''],
-  ])('retries when the model returns %s', async (_label, text) => {
+  ])('returns bad_model_output at once, without a retry, for %s', async (_label, text) => {
+    // The brief allows one retry for a bad answer, and the browser makes it; the Worker must not.
     const mock = script(modelText(text), ok());
-    const res = await worker.fetch(post(), env());
-    expect(res.status).toBe(200);
-    expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, PRIMARY]);
-  });
-
-  it('returns 502 bad_model_output when every call returns garbage', async () => {
-    const mock = script(modelText('{'), modelText('{'), modelText('{'), ok());
     const res = await worker.fetch(post(), env());
     expect(res.status).toBe(502);
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe('bad_model_output');
-    expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, PRIMARY, FALLBACK]);
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a bad answer that follows a 5xx either', async () => {
+    const mock = script(status(503), modelText('{'), ok());
+    const res = await worker.fetch(post(), env());
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('bad_model_output');
+    expect(mock).toHaveBeenCalledTimes(2);
   });
 
   it('retries the primary after a 25 s timeout', async () => {
@@ -336,7 +340,8 @@ describe('retry plan', () => {
     const pending = worker.fetch(post(), env());
     await vi.advanceTimersByTimeAsync(ATTEMPT_TIMEOUT_MS - 100);
     expect(mock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(200);
+    // The short test prompt adds well under 1 s to the 25 s floor.
+    await vi.advanceTimersByTimeAsync(1_000);
     const res = await pending;
     expect(res.status).toBe(200);
     expect(sent(mock).map((c) => c.model)).toEqual([PRIMARY, PRIMARY]);
@@ -346,7 +351,7 @@ describe('retry plan', () => {
     vi.useFakeTimers();
     const mock = script('hang', 'hang', ok());
     const pending = worker.fetch(post(), env());
-    await vi.advanceTimersByTimeAsync(2 * ATTEMPT_TIMEOUT_MS + 100);
+    await vi.advanceTimersByTimeAsync(2 * ATTEMPT_TIMEOUT_MS + 2_000);
     const res = await pending;
     expect(res.status).toBe(200);
     expect(res.headers.get('X-Gemini-Model')).toBe(FALLBACK);
@@ -369,7 +374,7 @@ describe('retry plan', () => {
     vi.useFakeTimers();
     script('hang', 'hang', status(503));
     const pending = worker.fetch(post(), env());
-    await vi.advanceTimersByTimeAsync(2 * ATTEMPT_TIMEOUT_MS + 100);
+    await vi.advanceTimersByTimeAsync(2 * ATTEMPT_TIMEOUT_MS + 2_000);
     expect((await pending).status).toBe(502);
   });
 
@@ -424,6 +429,55 @@ describe('retry plan', () => {
   it('keeps the budget under the 90 s client timeout', () => {
     expect(TOTAL_BUDGET_MS).toBeLessThan(90_000);
     expect(MAX_UPSTREAM_CALLS * ATTEMPT_TIMEOUT_MS).toBeLessThanOrEqual(TOTAL_BUDGET_MS);
+    // A timed-out longest attempt must still leave room for one more call.
+    expect(TOTAL_BUDGET_MS - MAX_ATTEMPT_TIMEOUT_MS).toBeGreaterThanOrEqual(ATTEMPT_TIMEOUT_MS);
+  });
+
+  const call = (prompt: string): Parameters<typeof generateJson>[0] => ({
+    apiKey: 'k',
+    model: PRIMARY,
+    fallbackModel: FALLBACK,
+    systemInstruction: 's',
+    prompt,
+  });
+
+  it('gives a full 120k-char chunk ~49 s for its first attempt', async () => {
+    vi.useFakeTimers();
+    // 40 s is past the 25 s floor but inside the size-based timeout, so the first call wins.
+    const mock = delayedFetch([ok(), 40_000]);
+    let result: Awaited<ReturnType<typeof generateJson>> | undefined;
+    void generateJson(call('x'.repeat(120_000))).then((r) => (result = r));
+    await vi.advanceTimersByTimeAsync(40_100);
+    expect(result?.model).toBe(PRIMARY);
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the rest of the budget to the next call after a long first timeout', async () => {
+    vi.useFakeTimers();
+    // 49 s timeout, then 26 s left for the second call, then under 5 s: no third call.
+    const mock = delayedFetch('hang', 'hang', [ok(), 1]);
+    let error: unknown;
+    void generateJson(call('x'.repeat(120_000))).catch((e: unknown) => (error = e));
+    await vi.advanceTimersByTimeAsync(49_100);
+    expect(mock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(TOTAL_BUDGET_MS - 49_100 - 200);
+    expect(error).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(400);
+    expect((error as HttpError).status).toBe(504);
+    expect(mock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('attemptTimeoutFor', () => {
+  it.each([
+    [0, 25_000],
+    [21_000, 29_200],
+    [100_000, 45_000],
+    [120_000, 49_000],
+    [125_000, 50_000],
+    [300_000, 50_000],
+  ])('gives %i prompt chars %i ms', (chars, expected) => {
+    expect(attemptTimeoutFor(chars)).toBe(expected);
   });
 });
 
