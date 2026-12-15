@@ -35,6 +35,8 @@ export const analysisResultSchema = z.object({
     date: isoDate.nullable(),
   }),
   summary: text,
+  // Deliberately lenient on count: the prompt asks for 3-7, normalization trims to 7,
+  // and a 2-item answer is better shown than discarded for a retry. Zero still fails.
   keyPoints: z.array(text).min(1).max(10),
   entities: z.object({
     organizations: z.array(text),
@@ -77,9 +79,9 @@ function optionalString(v: unknown): string | null {
   return typeof s === 'string' && s !== '' ? s : null;
 }
 
-/** Trims, drops empties and case-insensitive duplicates. null -> []. Non-arrays pass through. */
+/** Trims, drops empties and case-insensitive duplicates. Missing/null -> []. */
 function cleanStringList(v: unknown): unknown {
-  if (v === null) return [];
+  if (v === null || v === undefined) return [];
   if (!Array.isArray(v)) return v;
   const seen = new Set<string>();
   const out: unknown[] = [];
@@ -94,15 +96,23 @@ function cleanStringList(v: unknown): unknown {
   return out;
 }
 
+// Currency words/symbols that may sit next to a number; anything else alphabetic
+// (e.g. "mln", "%", "netto") means the value is not a plain amount.
+const CURRENCY_TOKENS =
+  /(?:z\u0142(?:otych|ote|oty)?|zl|pln|euro?|usd|us\$|gbp|chf|\u20ac|\$|\u00a3)/giu;
+
 /**
  * Parses numbers written the way documents write them: "12 500,00 zł", "12,500.00",
- * "12.500,00", "1,5". Returns null when the string is not a single number.
+ * "12.500,00", "1,5". Returns null unless the string is exactly one plain amount,
+ * so "1,5 mln zł" or "5%" are dropped instead of being misread as 1.5 or 5.
  */
 export function parseAmount(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (typeof v !== 'string') return null;
-  // Drop currency words/symbols and every kind of space used as a thousands separator.
-  let s = v.replace(/[\s\u00a0\u202f']/g, '').replace(/[^\d.,-]/g, '');
+  let s = v.replace(CURRENCY_TOKENS, '').trim();
+  if (/[^\d\s\u00a0\u202f'.,-]/.test(s)) return null;
+  // Spaces (incl. non-breaking) and apostrophes only ever separate thousands.
+  s = s.replace(/[\s\u00a0\u202f']/g, '');
   if (!/^-?[\d.,]*\d[\d.,]*$/.test(s)) return null;
   const lastComma = s.lastIndexOf(',');
   const lastDot = s.lastIndexOf('.');
@@ -112,12 +122,11 @@ export function parseAmount(v: unknown): number | null {
     s = s.split(thousands).join('');
     if (decimal === ',') s = s.replace(',', '.');
   } else if (lastComma !== -1) {
-    const commas = s.split(',').length - 1;
     // "1,500" and "1,000,000" are thousands; "12500,50" and "1,5" are decimals.
-    const thousands = commas > 1 || /^-?\d{1,3},\d{3}$/.test(s);
-    s = thousands ? s.split(',').join('') : s.replace(',', '.');
-  } else if (s.split('.').length - 1 > 1) {
-    s = s.split('.').join(''); // "1.000.000"
+    s = /^-?\d{1,3}(,\d{3})+$/.test(s) ? s.split(',').join('') : s.replace(',', '.');
+  } else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) {
+    // Polish documents group thousands with dots: "12.500" and "1.000.000".
+    s = s.split('.').join('');
   }
   if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
   const n = Number(s);
@@ -158,22 +167,19 @@ export function normalizeCurrency(v: unknown): string | null {
   return CURRENCY_ALIASES[s] ?? null;
 }
 
-const TYPE_ALIASES: Record<string, DocumentType> = {
-  invoice: 'faktura',
-  contract: 'umowa',
-  agreement: 'umowa',
-  offer: 'oferta',
-  quote: 'oferta',
-  quotation: 'oferta',
-  report: 'raport',
-  other: 'inne',
-};
+// Word stems checked against the model's type label, e.g. "faktura VAT", "umowa ramowa", "Invoice".
+const TYPE_STEMS: [RegExp, DocumentType][] = [
+  [/faktur|invoice/, 'faktura'],
+  [/umow|contract|agreement/, 'umowa'],
+  [/ofert|offer|quot/, 'oferta'],
+  [/raport|report/, 'raport'],
+];
 
 function normalizeType(v: unknown): unknown {
   if (typeof v !== 'string') return v;
   const s = v.trim().toLowerCase();
   if ((DOCUMENT_TYPES as readonly string[]).includes(s)) return s;
-  return TYPE_ALIASES[s] ?? 'inne';
+  return TYPE_STEMS.find(([stem]) => stem.test(s))?.[1] ?? 'inne';
 }
 
 function normalizeLanguage(v: unknown): string | null {
@@ -184,7 +190,7 @@ function normalizeLanguage(v: unknown): string | null {
 }
 
 function normalizeAmounts(v: unknown): unknown {
-  if (v === null) return [];
+  if (v === null || v === undefined) return [];
   if (!Array.isArray(v)) return v;
   const seen = new Set<string>();
   const out: AnalysisResult['amounts'] = [];
@@ -203,7 +209,7 @@ function normalizeAmounts(v: unknown): unknown {
 }
 
 function normalizeDates(v: unknown): unknown {
-  if (v === null) return [];
+  if (v === null || v === undefined) return [];
   if (!Array.isArray(v)) return v;
   const seen = new Set<string>();
   const out: AnalysisResult['dates'] = [];
@@ -245,11 +251,14 @@ export function normalizeAnalysis(raw: unknown): unknown {
   const keyPoints = cleanStringList(raw['keyPoints']);
   out['keyPoints'] = Array.isArray(keyPoints) ? keyPoints.slice(0, MAX_KEY_POINTS) : keyPoints;
 
-  if (isRecord(raw['entities'])) {
+  // The brief says missing info is [] - an absent list is read as "none found".
+  // A missing summary or document is not repairable and still fails (-> retry).
+  const entities = raw['entities'] ?? {};
+  if (isRecord(entities)) {
     out['entities'] = {
-      ...raw['entities'],
-      organizations: cleanStringList(raw['entities']['organizations']),
-      people: cleanStringList(raw['entities']['people']),
+      ...entities,
+      organizations: cleanStringList(entities['organizations']),
+      people: cleanStringList(entities['people']),
     };
   }
 

@@ -132,13 +132,21 @@ describe('parseAmount', () => {
     ['1.000.000', 1000000],
     ['PLN 3 690,50', 3690.5],
     ['-200', -200],
+    ['12.500 zł', 12500],
+    ['PLN 1.234', 1234],
+    ['1 234 567,89 PLN', 1234567.89],
+    ['€ 99.90', 99.9],
+    ['1,000,000', 1000000],
   ])('parses %j as %d', (input, expected) => {
     expect(parseAmount(input)).toBe(expected);
   });
 
-  it.each(['', 'brak', '2026-01-01', null, Infinity, {}])('returns null for %j', (input) => {
-    expect(parseAmount(input)).toBeNull();
-  });
+  it.each(['', 'brak', '2026-01-01', '1,5 mln zł', '5%', '100 netto', null, Infinity, {}])(
+    'returns null for %j',
+    (input) => {
+      expect(parseAmount(input)).toBeNull();
+    },
+  );
 });
 
 describe('normalizeDate', () => {
@@ -230,6 +238,11 @@ describe('normalizeAnalysis + parseAnalysis', () => {
     expect(ok('Invoice')).toBe('faktura');
     expect(ok('agreement')).toBe('umowa');
     expect(ok('memo')).toBe('inne');
+    expect(ok('Faktura VAT')).toBe('faktura');
+    expect(ok('umowa ramowa')).toBe('umowa');
+    expect(ok('Oferta handlowa')).toBe('oferta');
+    expect(ok('Quotation')).toBe('oferta');
+    expect(ok('annual report')).toBe('raport');
   });
 
   it('leaves structural failures for the schema to reject', () => {
@@ -238,6 +251,39 @@ describe('normalizeAnalysis + parseAnalysis', () => {
     expect(parseAnalysis({ ...clone(), keyPoints: [] }).success).toBe(false);
     expect(parseAnalysis('not json').success).toBe(false);
     expect(parseAnalysis(null).success).toBe(false);
+  });
+
+  it('reads missing or null lists as empty, but still requires a summary', () => {
+    const v: Record<string, unknown> = { ...clone(), entities: null, keywords: null };
+    delete v['amounts'];
+    delete v['dates'];
+    const r = parseAnalysis(v);
+    expect(r.success).toBe(true);
+    expect(r.data).toMatchObject({
+      entities: { organizations: [], people: [] },
+      amounts: [],
+      dates: [],
+      keywords: [],
+    });
+    expect(
+      parseAnalysis({ ...clone(), entities: { people: ['Jan Kowalski'] } }).data?.entities,
+    ).toEqual({ organizations: [], people: ['Jan Kowalski'] });
+    expect(parseAnalysis({ ...clone(), entities: undefined }).success).toBe(true);
+    // keyPoints default to [] and then fail min(1), like a missing summary: both trigger the retry.
+    expect(parseAnalysis({ ...clone(), keyPoints: undefined }).success).toBe(false);
+    expect(parseAnalysis({ ...clone(), summary: null }).success).toBe(false);
+  });
+
+  it('drops amounts that are not a single plain number', () => {
+    const r = parseAnalysis({
+      ...clone(),
+      amounts: [
+        { value: '1,5 mln zł', currency: 'PLN', context: 'budżet' },
+        { value: '5%', currency: null, context: 'kara' },
+        { value: '12.500 zł', currency: 'zł', context: 'wynagrodzenie' },
+      ],
+    });
+    expect(r.data?.amounts).toEqual([{ value: 12500, currency: 'PLN', context: 'wynagrodzenie' }]);
   });
 
   it('does not mutate its input', () => {
