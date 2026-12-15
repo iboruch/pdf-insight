@@ -33,7 +33,7 @@ PR [#2](https://github.com/iboruch/pdf-insight/pull/2). Review: MERGE (low findi
 
 PR [#1](https://github.com/iboruch/pdf-insight/pull/1). Review: FIX (file name outside the fence, injection guard untested, Worker not linted, localhost in production CORS, plus lows), then MERGE after a delta re-review.
 
-Follow-up PR [#5](https://github.com/iboruch/pdf-insight/pull/5) after the first live test: `gemini-2.5-flash` returned 404 for new keys, so the default became `gemini-3.1-flash-lite` with fallback `gemini-3.5-flash-lite`, `responseJsonSchema`, thinking config per model family, a 40 s per-attempt / 80 s total time budget (25 s / 75 s since PDFI-8), and a richer extraction prompt. Review: MERGE.
+Follow-up PR [#5](https://github.com/iboruch/pdf-insight/pull/5) after the first live test: `gemini-2.5-flash` returned 404 for new keys, so the default became `gemini-3.1-flash-lite` with fallback `gemini-3.5-flash-lite`, `responseJsonSchema`, thinking config per model family, a 40 s per-attempt / 80 s total time budget (25-50 s by prompt size / 75 s since PDFI-8), and a richer extraction prompt. Review: MERGE.
 
 ## PDFI-3: Upload, validation and PDF text extraction
 
@@ -82,8 +82,10 @@ Chunking (F-08) and history (F-09), originally planned here, were delivered in P
 ## PDFI-8: Worker resilience
 
 - A repeated live measurement (11 runs, 12-page contract) gave ~80% first-try success: one 502 (primary 5xx, then the fallback failed too) and one 504 (the primary hung until the 40 s timeout, with no fallback after a timeout).
-- New plan in `generateJson`: primary (25 s), primary again on a 5xx, 404, timeout, network error or unreadable JSON (25 s), then the fallback with the remaining budget. At most 3 upstream calls (the schema retry included) and 75 s in total, below the client's 90 s.
-- 429 is still returned at once; a 400 with the schema on is still retried once without it on the same model.
-- Worker tests for the plan, the 3-call cap, the budget cap, 429 without retry and JSON garbage retried.
+- New plan in `generateJson`: primary, primary again on a 5xx, 404, timeout or network error, then the fallback with the remaining budget. At most 3 upstream calls (the schema retry included) and 75 s in total, below the client's 90 s.
+- Per-attempt timeout scales with the prompt: 25 s + 20 s per 100 000 chars, capped at 50 s (~49 s for a full 120k-char chunk).
+- Unreadable model JSON is returned at once as `bad_model_output`; the brief's single bad-answer retry stays in the browser.
+- 429 is still returned at once; a 400 with the schema on is still retried once without it on the same model (so after 503 + 400 the third call stays on the primary).
+- Worker tests for the plan, the 3-call cap, the budget cap, the size-based timeout, 429 without retry and bad JSON without retry.
 
-PR [#10](https://github.com/iboruch/pdf-insight/pull/10).
+PR [#10](https://github.com/iboruch/pdf-insight/pull/10). Review: FIX (one-retry rule, size-aware timeout, call-count docs) → fixed.
