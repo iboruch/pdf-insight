@@ -1,0 +1,70 @@
+# Tickets
+
+Mirror of the Jira project **PDFI**. Each ticket was implemented by the builder agent on its own branch, reviewed by an independent reviewer agent (verdict posted as a PR comment), and merged into `main` only after a MERGE verdict.
+
+| Ticket | Title | PR | Status |
+| --- | --- | --- | --- |
+| PDFI-1 | Frontend scaffold + CI | [#2](https://github.com/iboruch/pdf-insight/pull/2) | Done |
+| PDFI-2 | Backend: Cloudflare Worker proxy for Gemini | [#1](https://github.com/iboruch/pdf-insight/pull/1), [#5](https://github.com/iboruch/pdf-insight/pull/5) | Done |
+| PDFI-3 | Upload, validation and PDF text extraction | [#3](https://github.com/iboruch/pdf-insight/pull/3) | Done |
+| PDFI-4 | AI analysis client, Zod schema, chunking | [#4](https://github.com/iboruch/pdf-insight/pull/4) | Done |
+| PDFI-5 | Results UI, JSON export, history | [#6](https://github.com/iboruch/pdf-insight/pull/6) | Done |
+| PDFI-6 | Documentation: README, AI_LOG, tickets | this PR | In review |
+
+## PDFI-1: Frontend scaffold + CI
+
+- Vite 7 + React 18 + TypeScript strict (`strict`, `noUncheckedIndexedAccess`), `base: '/pdf-insight/'` for GitHub Pages.
+- Structure `src/components/`, `src/lib/`, `src/api/`; `VITE_API_URL` read in `src/api/config.ts`; `.env.example`.
+- ESLint 9 (`no-console`, `no-explicit-any` as errors), Prettier 3, Vitest (jsdom).
+- GitHub Actions: lint → format check → typecheck → test → build → deploy to Pages; PRs run checks only.
+
+PR [#2](https://github.com/iboruch/pdf-insight/pull/2). Review: MERGE (low findings only).
+
+## PDFI-2: Backend: Cloudflare Worker proxy
+
+- `POST /analyze` with modes `analyze` and `merge`; Polish error messages with stable codes.
+- Gemini key only as a Worker secret, sent in a header; no logging.
+- CORS: exact allowlist, production = `https://iboruch.github.io`.
+- Limits: 1 MB body (header and stream), 300 000-char text, strict Zod input; rate limits 10/min per IP and 60/min global.
+- Prompt on the server; document text inside a per-request nonce fence; file name never sent to the model.
+- Worker lint, format, typecheck and tests in `.github/workflows/worker.yml`.
+
+PR [#1](https://github.com/iboruch/pdf-insight/pull/1). Review: FIX (file name outside the fence, injection guard untested, Worker not linted, localhost in production CORS, plus lows), then MERGE after a delta re-review.
+
+Follow-up PR [#5](https://github.com/iboruch/pdf-insight/pull/5) after the first live test: `gemini-2.5-flash` returned 404 for new keys, so the default became `gemini-3.1-flash-lite` with fallback `gemini-3.5-flash-lite`, `responseJsonSchema`, thinking config per model family, a 40 s per-attempt / 80 s total time budget, and a richer extraction prompt. Review: MERGE.
+
+## PDFI-3: Upload, validation and PDF text extraction
+
+- Drag & drop + accessible file picker; PDF only (MIME/extension and `%PDF-` header), max 10 MB, Polish messages.
+- pdf.js legacy build (older Safari), worker emitted under the Pages base path, lazy-loaded.
+- Page markers, line breaks from `hasEOL`; typed errors for no text layer, password, corrupt file.
+- `fixtures/` gitignored so the test contract is never committed.
+
+PR [#3](https://github.com/iboruch/pdf-insight/pull/3). Review: MERGE; two low-medium items (validation outside `try`, focus loss while busy) carried into PDFI-5 and fixed there.
+
+## PDFI-4: AI analysis client, schema and chunking
+
+- Zod schema for brief §04 with strict validation; normalization of model quirks that never invents values.
+- `analyzeDocument()`: calls the Worker, validates every response, exactly one retry on a bad answer, no retry on 400/403/413/429/504, timeouts and abort.
+- Chunking ≤120 000 chars at page/paragraph boundaries, up to 8 chunks, merge call; partials trimmed to fit the Worker's merge limit.
+- Vitest tests for schema validation, normalization, chunking and the client.
+
+PR [#4](https://github.com/iboruch/pdf-insight/pull/4). Review: FIX (amount parser turned `"1,5 mln zł"` into 1.5 and `"12.500 zł"` into 12.5; merge payload could exceed the Worker limit; plus lows), then MERGE after a delta re-review.
+
+## PDFI-5: Results UI, export and history
+
+- One state machine (idle → extracting → analyzing → done | error) with Cancel and stale-run protection.
+- Result cards, amounts and dates tables (pl-PL), JSON preview, download and copy.
+- Loading / error with retry / empty states; scanned-page and truncation warnings; privacy notice.
+- Last 10 results in localStorage, re-validated on read.
+- Responsive from 360 px, keyboard focus management, AA contrast, `aria-live` progress.
+
+PR [#6](https://github.com/iboruch/pdf-insight/pull/6). Review: MERGE; one test gap (the cancel test could not fail) and a few low items, addressed in a follow-up UI PR.
+
+## PDFI-6: Documentation
+
+- README: demo link, screenshot, features vs brief, architecture diagram, decisions, security, local run, env vars, structure, testing, known limitations.
+- AI_LOG.md: tools, key prompts, where the AI was wrong and how it was fixed, verification.
+- This file.
+
+Chunking (F-08) and history (F-09), originally planned here, were delivered in PDFI-4 and PDFI-5.
